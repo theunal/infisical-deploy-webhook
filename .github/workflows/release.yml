@@ -1,0 +1,228 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: CI kontrolleri
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    name: Container imaji (GHCR + Docker Hub)
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Depoyu al
+        uses: actions/checkout@v7
+
+      - name: Etiket ile surumu dogrula
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Etiket ${GITHUB_REF_NAME}, Cargo.toml surumu v${version} ile uyusmuyor"
+            exit 1
+          fi
+
+      - name: GHCR imaj adini hazirla
+        run: echo "IMAGE_NAME=ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+
+      - name: Docker Hub yapilandirmasini kontrol et
+        id: dockerhub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            username="$(printf '%s' "$DOCKERHUB_USERNAME" | tr '[:upper:]' '[:lower:]')"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "image=docker.io/${username}/infisical-deploy-webhook" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::DOCKERHUB_USERNAME veya DOCKERHUB_TOKEN tanimli degil; Docker Hub push atlaniyor."
+          fi
+
+      - name: QEMU kur
+        uses: docker/setup-qemu-action@v4
+
+      - name: Buildx kur
+        uses: docker/setup-buildx-action@v4
+
+      - name: GHCR'ye giris yap
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker Hub'a giris yap
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: GHCR etiketlerini uret
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+
+      - name: Docker Hub etiketlerini uret
+        id: meta-dockerhub
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.dockerhub.outputs.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+
+      - name: Imaji derle ve kayit defterlerine gonder
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.tags }}
+            ${{ steps.meta-dockerhub.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  systemd-bundle:
+    name: systemd paketi (${{ matrix.arch }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+    steps:
+      - name: Depoyu al
+        uses: actions/checkout@v7
+
+      - name: Etiket ile surumu dogrula
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Etiket ${GITHUB_REF_NAME}, Cargo.toml surumu v${version} ile uyusmuyor"
+            exit 1
+          fi
+
+      - name: Rust arac zincirini kur
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cargo onbellegini kullan
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: musl arac zincirini kur
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Statik binary derle
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Kurulum paketini hazirla
+        run: |
+          set -eu
+          ARCH='${{ matrix.arch }}'
+          TARGET='${{ matrix.target }}'
+          ASSET="deploy-agent-linux-${ARCH}.tar.gz"
+          BUNDLE="build/deploy-agent-linux-${ARCH}"
+          rm -rf "$BUNDLE"
+          mkdir -p "$BUNDLE/deploy/systemd" "$BUNDLE/scripts" dist
+          cp "target/${TARGET}/release/deploy-agent" "$BUNDLE/deploy-agent"
+          cp deploy/systemd/deploy-agent.service \
+             deploy/systemd/deploy-agent.socket \
+             deploy/systemd/deploy-agent.env.example \
+             "$BUNDLE/deploy/systemd/"
+          cp scripts/install-systemd.sh scripts/install.sh "$BUNDLE/scripts/"
+          cp README.md "$BUNDLE/README.md"
+          chmod 0755 "$BUNDLE/deploy-agent" "$BUNDLE/scripts/install-systemd.sh" "$BUNDLE/scripts/install.sh"
+          file "$BUNDLE/deploy-agent"
+          tar -czf "dist/${ASSET}" -C "$BUNDLE" .
+          (cd dist && sha256sum "$ASSET" > "SHA256SUMS-${ARCH}")
+          cat "dist/SHA256SUMS-${ARCH}"
+
+      - name: Paketi workflow artifact'i olarak yukle
+        uses: actions/upload-artifact@v7
+        with:
+          name: systemd-bundle-${{ matrix.arch }}
+          path: |
+            dist/deploy-agent-linux-${{ matrix.arch }}.tar.gz
+            dist/SHA256SUMS-${{ matrix.arch }}
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: [image, systemd-bundle]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: amd64 paketini indir
+        uses: actions/download-artifact@v8
+        with:
+          name: systemd-bundle-amd64
+          path: dist
+
+      - name: arm64 paketini indir
+        uses: actions/download-artifact@v8
+        with:
+          name: systemd-bundle-arm64
+          path: dist
+
+      - name: Checksum dosyasini birlestir
+        run: |
+          set -eu
+          cat dist/SHA256SUMS-amd64 dist/SHA256SUMS-arm64 > dist/SHA256SUMS
+          rm dist/SHA256SUMS-amd64 dist/SHA256SUMS-arm64
+          cat dist/SHA256SUMS
+
+      - name: Release olustur veya guncelle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --verify-tag --generate-notes --title "$TAG"
+          fi

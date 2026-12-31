@@ -1,0 +1,12 @@
+.git
+.github
+.gitignore
+.gitattributes
+.dockerignore
+.env
+.env.*
+target
+deploy
+scripts
+compose.yaml
+README.md

@@ -1,0 +1,33 @@
+name: infisical-deploy-webhook
+
+services:
+  deploy-agent:
+    image: ${DEPLOY_AGENT_IMAGE:-ghcr.io/theunal/infisical-deploy-webhook:latest}
+    restart: unless-stopped
+    init: true
+    ports:
+      # Varsayilan olarak yalnizca localhost'ta dinler; DEPLOY_PORT host ve container portunu birlikte belirler.
+      - "${DEPLOY_BIND_ADDR:-127.0.0.1}:${DEPLOY_PORT:-8000}:${DEPLOY_PORT:-8000}"
+    environment:
+      DEPLOY_WEBHOOK_SECRET: "${DEPLOY_WEBHOOK_SECRET:?DEPLOY_WEBHOOK_SECRET tanimli degil}"
+      DEPLOY_APP_DIR: "${DEPLOY_APP_DIR:-/opt/app}"
+      INFISICAL_PATH: "${INFISICAL_PATH:-/}"
+      DEPLOY_DEFAULT_ENV: "${DEPLOY_DEFAULT_ENV:-prod}"
+      WEBHOOK_PATH: "${WEBHOOK_PATH:-/v1/update}"
+      DEPLOY_TIMEOUT_SECS: "${DEPLOY_TIMEOUT_SECS:-600}"
+      LISTEN_ADDR: "0.0.0.0:${DEPLOY_PORT:-8000}"
+      IDLE_EXIT_SECS: "0"
+    volumes:
+      - type: bind
+        source: "${DEPLOY_DOCKER_SOCKET:-/var/run/docker.sock}"
+        target: /var/run/docker.sock
+      # Host ile ayni yol olmali (goreli volume yollari host'ta cozulur).
+      - type: bind
+        source: "${DEPLOY_APP_DIR:-/opt/app}"
+        target: "${DEPLOY_APP_DIR:-/opt/app}"
+        read_only: true
+      # Private registry kullaniyorsaniz acin:
+      # - type: bind
+      #   source: /root/.docker/config.json
+      #   target: /root/.docker/config.json
+      #   read_only: true

@@ -1,0 +1,13 @@
+[Unit]
+Description=Infisical deploy webhook agent socket
+Documentation=https://github.com/theunal/infisical-deploy-webhook#readme
+
+[Socket]
+# Socket activation modunda portu bu satir belirler; LISTEN_ADDR yok sayilir.
+ListenStream=127.0.0.1:8000
+NoDelay=true
+Backlog=64
+Service=deploy-agent.service
+
+[Install]
+WantedBy=sockets.target

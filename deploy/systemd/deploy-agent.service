@@ -1,0 +1,44 @@
+[Unit]
+Description=Infisical deploy webhook agent
+Documentation=https://github.com/theunal/infisical-deploy-webhook#readme
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+# Opsiyonel socket activation icin deploy-agent.socket'u etkinlestirin.
+# Varsayilan dogrudan modda yalnizca bu servis etkinlestirilir.
+
+[Service]
+Type=simple
+User=deploy-agent
+Group=deploy-agent
+# Ayarlarin tamami bu dosyadan gelir; degisiklikten sonra servisi yeniden baslatin.
+EnvironmentFile=/etc/deploy-agent/agent.env
+Environment=HOME=/var/lib/deploy-agent
+StateDirectory=deploy-agent
+StateDirectoryMode=0750
+ExecStart=/usr/local/bin/deploy-agent
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=45
+
+# Temel guvenlik sikilastirmalari. Docker socket erisimi kullaniciya docker grubuyla verilir.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# ProtectSystem=strict altinda Docker soketine baglanabilmek icin yazilabilir yol.
+ReadWritePaths=-/var/run/docker.sock
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,296 @@
+# infisical-deploy-webhook
+
+Infisical'daki secret'lari kullanarak bir sunucudaki Docker Compose projesini güncelleyen webhook ajanı.
+
+İstek geldiğinde ajan sırasıyla:
+
+1. `Authorization: Bearer <secret>` başlığını doğrular.
+2. İstekteki Universal Auth bilgileriyle Infisical'a giriş yapar.
+3. `infisical run --env=<ortam> --path=<yol> -- docker compose up -d --pull always --remove-orphans` komutunu çalıştırır.
+
+Aynı anda yalnızca bir deploy çalışır. Secret, komut satırı argümanı olarak alt süreçlere verilmez.
+
+## Kurulum Seçenekleri
+
+- [Docker / Compose](#docker--compose-ile-kurulum)
+- [systemd servisi](#systemd-ile-kurulum)
+- [GitHub Actions ve release akışı](#github-actions-ve-release-akisi)
+
+## Yapılandırma
+
+Tüm ayarlar çalışma zamanında ortam değişkenleriyle verilir; imaja veya binary'ye gömülü değildir. Eksik ya da geçersiz ayar varsa ajan açılışta hata verir.
+
+### Ajan değişkenleri
+
+| Değişken | Varsayılan | Açıklama |
+| --- | --- | --- |
+| `DEPLOY_WEBHOOK_SECRET` | **zorunlu** | Webhook Bearer token'ı. En az 16 karakter olmalı; boşluk/kontrol karakteri içermemeli. Rastgele hex önerilir. |
+| `DEPLOY_APP_DIR` | `/opt/app` | Hedef Compose projesinin dizini. Mutlak yol olmalı ve dizin mevcut olmalı. |
+| `INFISICAL_PATH` | `/` | `infisical run --path=...` değeri. `/` ile başlamalı. |
+| `DEPLOY_DEFAULT_ENV` | `prod` | İstekte `env` alanı yoksa kullanılacak Infisical ortamı. |
+| `WEBHOOK_PATH` | `/v1/update` | Webhook endpoint yolu. |
+| `DEPLOY_TIMEOUT_SECS` | `600` | Deploy için saniye cinsinden zaman aşımı. `0` olamaz. |
+| `LISTEN_ADDR` | `127.0.0.1:8000` | Doğrudan dinleme adresi. systemd socket activation kullanılıyorsa yok sayılır. |
+| `IDLE_EXIT_SECS` | `60` | Boşta kapanma süresi. `0` kapalıdır. Docker ve doğrudan systemd modunda `0` kullanılır. |
+
+`WEBHOOK_PATH` yalnızca ASCII harf, rakam, `/`, `-`, `_`, `.` içerebilir; wildcard veya parametre kabul etmez.
+
+### Compose değişkenleri
+
+Bu değişkenler `compose.yaml` tarafından `.env` dosyasından okunur.
+
+| Değişken | Varsayılan | Açıklama |
+| --- | --- | --- |
+| `DEPLOY_WEBHOOK_SECRET` | **zorunlu** | Ajana `DEPLOY_WEBHOOK_SECRET` olarak aktarılır. |
+| `DEPLOY_BIND_ADDR` | `127.0.0.1` | Host üzerinde yayınlanacak arayüz. Dışarıya açmak yerine ters proxy kullanın. |
+| `DEPLOY_PORT` | `8000` | Host ve container portu birlikte bu değerden hesaplanır. |
+| `DEPLOY_APP_DIR` | `/opt/app` | Host'taki hedef dizin. Container içinde de aynı yola bağlanır. |
+| `DEPLOY_AGENT_IMAGE` | `ghcr.io/theunal/infisical-deploy-webhook:latest` | Kullanılacak imaj. Docker Hub için `<kullanici>/infisical-deploy-webhook:<sürüm>` kullanın. Üretimde sürüm etiketi sabitleyin. |
+| `DEPLOY_DOCKER_SOCKET` | `/var/run/docker.sock` | Host'taki Docker soketinin yolu. Container içinde her zaman `/var/run/docker.sock` olur. |
+| `INFISICAL_PATH` | `/` | Ajana aktarılır. |
+| `DEPLOY_DEFAULT_ENV` | `prod` | Ajana aktarılır. |
+| `WEBHOOK_PATH` | `/v1/update` | Ajana aktarılır. |
+| `DEPLOY_TIMEOUT_SECS` | `600` | Ajana aktarılır. |
+
+Compose modunda `IDLE_EXIT_SECS=0` ve `LISTEN_ADDR=0.0.0.0:${DEPLOY_PORT}` otomatik ayarlanır.
+
+## Docker / Compose ile Kurulum
+
+Ön koşullar: Docker Engine, Compose eklentisi ve hedef dizinde (`DEPLOY_APP_DIR`) çalıştırılabilir bir Compose projesi.
+
+Varsayılan imaj GHCR'dedir; paket herkese açık değilse önce giriş yapın:
+
+```bash
+docker login ghcr.io
+```
+
+Docker Hub imajını kullanmak için `.env` içinde `DEPLOY_AGENT_IMAGE=<dockerhub-kullanici-adiniz>/infisical-deploy-webhook:<sürüm>` ayarlayın; imaj private ise `docker login` çalıştırın.
+
+Kurulum dosyaları repodaki `compose.yaml` ve `.env.example` dosyalarıdır:
+
+```bash
+cp .env.example .env
+# .env içinde DEPLOY_WEBHOOK_SECRET, DEPLOY_APP_DIR ve DEPLOY_PORT değerlerini düzenleyin.
+# Secret üretmek için: openssl rand -hex 32
+```
+
+`DEPLOY_APP_DIR` altında hedef projenin `compose.yaml` veya `docker-compose.yml` dosyası bulunmalıdır. Örneğin `/opt/app/compose.yaml`.
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose logs -f deploy-agent
+```
+
+Varsayılan olarak ajan yalnızca `127.0.0.1:8000` üzerinde dinler. Dışarıya açmak için doğrudan port yayınlamak yerine TLS sonlandıran bir ters proxy kullanın.
+
+### Yerel imajla çalıştırma
+
+Yayınlanmış imaj yerine kaynaktan derlemek için:
+
+```bash
+docker build -t infisical-deploy-webhook:local .
+```
+
+`.env` içinde `DEPLOY_AGENT_IMAGE=infisical-deploy-webhook:local` yapıp `docker compose up -d` çalıştırın.
+
+### Önemli notlar
+
+- `DEPLOY_APP_DIR` host ve container içinde aynı yolda bağlanır. Hedef Compose projesindeki göreli volume yolları host'ta bu yola göre çözülür.
+- Docker socket'i bağlamak container'a host üzerinde root yetkisine eşdeğer erişim verir. Ajan yalnızca güvenilir bir ağda ve tercihen ters proxy arkasında çalıştırılmalıdır.
+- Private registry kullanıyorsanız `compose.yaml` içindeki yorumlu `/root/.docker/config.json` bağlamasını açabilirsiniz.
+
+## systemd ile Kurulum
+
+Ön koşullar:
+
+- systemd çalışan Linux (`linux-amd64` ve `linux-arm64` statik musl binary'leri yayınlanır).
+- Docker Engine ve Compose eklentisi (`docker compose version` çalışmalı).
+- Infisical CLI (`infisical` komutu `PATH` içinde olmalı; kurulum için Infisical CLI dokümantasyonuna bakın).
+- Hedef dizinde (`DEPLOY_APP_DIR`, varsayılan `/opt/app`) çalıştırılabilir bir Compose projesi.
+
+### GitHub üzerinden tek komutla kurulum
+
+Script mimariyi otomatik seçer (`x86_64` → `amd64`, `aarch64` → `arm64`), en son release paketini ve `SHA256SUMS` dosyasını GitHub'dan indirir, SHA-256 doğrulamasını yapar ve systemd servisini kurar:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh | sudo sh
+```
+
+Belirli bir sürümü kurmak için:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
+  | sudo sh -s -- --version v0.1.0
+```
+
+Script varsayılan olarak kurulumdan sonra `deploy-agent.service` servisini etkinleştirip başlatır. `DEPLOY_APP_DIR` (varsayılan `/opt/app`) mevcut değilse veya daha önce socket activation etkinleştirilmişse doğrudan servisi başlatmaz, mevcut kipi korur ve bilgi verir. Sadece dosyaları kurmak için `--no-start` ekleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
+  | sudo sh -s -- --no-start
+```
+
+Notlar:
+
+- GitHub deposu ve release'ler herkese açık olmalıdır; aksi halde kimlik doğrulamasız indirme başarısız olur.
+- Mevcut `/etc/deploy-agent/agent.env` dosyası güncellemelerde korunur.
+- Güncellemede binary ve systemd unit'leri yenilenir; doğrudan modda servis otomatik yeniden başlatılır.
+
+### Release paketini elle kurma
+
+```bash
+ARCH=amd64 # arm64 icin degistirin
+VERSION=v0.1.0 # kurmak istediginiz release etiketi
+curl -fLO "https://github.com/theunal/infisical-deploy-webhook/releases/download/${VERSION}/deploy-agent-linux-${ARCH}.tar.gz"
+curl -fLO "https://github.com/theunal/infisical-deploy-webhook/releases/download/${VERSION}/SHA256SUMS"
+grep "  deploy-agent-linux-${ARCH}.tar.gz\$" SHA256SUMS | sha256sum -c -
+mkdir -p deploy-agent-linux-${ARCH}
+tar -xzf deploy-agent-linux-${ARCH}.tar.gz -C deploy-agent-linux-${ARCH}
+cd deploy-agent-linux-${ARCH}
+sudo ./scripts/install-systemd.sh
+```
+
+Kaynaktan kurulum için Linux üzerinde `cargo build --release` sonrasında:
+
+```bash
+sudo ./scripts/install-systemd.sh --bin target/release/deploy-agent
+```
+
+`install-systemd.sh` şunları yapar:
+
+- `deploy-agent` sistem kullanıcısını ve grubunu oluşturur, kullanıcıyı `docker` grubuna ekler.
+- Binary'yi `/usr/local/bin/deploy-agent` altına, unit dosyalarını `/etc/systemd/system/` altına kopyalar.
+- `/etc/deploy-agent/agent.env` dosyasını ilk kurulumda rastgele bir secret ile oluşturur; mevcut dosyayı **asla ezmez**.
+- `systemctl daemon-reload` çalıştırır; servisi kendiliğinden başlatmaz (uzak kurulum scripti ayrıca etkinleştirip başlatır).
+
+Ardından ayarları düzenleyin:
+
+```bash
+sudo nano /etc/deploy-agent/agent.env
+sudo grep '^DEPLOY_WEBHOOK_SECRET=' /etc/deploy-agent/agent.env
+```
+
+### Varsayılan mod: doğrudan dinleme
+
+Bu modda port ve tüm ayarlar `/etc/deploy-agent/agent.env` dosyasından yönetilir. `LISTEN_ADDR=127.0.0.1:8000` ve `IDLE_EXIT_SECS=0` varsayılan değerlerdir.
+
+```bash
+sudo systemctl enable --now deploy-agent.service
+sudo systemctl status deploy-agent.service
+sudo journalctl -u deploy-agent -f
+```
+
+Değişikliklerden sonra:
+
+```bash
+sudo systemctl restart deploy-agent.service
+```
+
+### Opsiyonel mod: socket activation
+
+Bu modda servis yalnızca bağlantı geldiğinde başlar ve `IDLE_EXIT_SECS` süresi kadar boşta kalınca kapanır. Soket systemd tarafından açık tutulur.
+
+1. `/etc/deploy-agent/agent.env` içinde `IDLE_EXIT_SECS=60` yapın.
+2. Portu `/etc/systemd/system/deploy-agent.socket` içindeki `ListenStream=` satırında ayarlayın (varsayılan `127.0.0.1:8000`).
+3. Doğrudan modu kapatıp socket'i etkinleştirin:
+
+```bash
+sudo systemctl disable --now deploy-agent.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now deploy-agent.socket
+sudo systemctl status deploy-agent.socket
+```
+
+Socket activation modunda portu socket dosyası belirler; `LISTEN_ADDR` yok sayılır. Aynı anda hem `deploy-agent.service` hem `deploy-agent.socket` etkinleştirilmemelidir. Unit dosyasını güncellemek port değişikliğini sıfırlayacağı için kalıcı özelleştirmeleri `systemctl edit deploy-agent.socket` ile drop-in olarak yapın:
+
+```ini
+[Socket]
+ListenStream=
+ListenStream=127.0.0.1:9000
+```
+
+Socket modunda düşük port kullanmayın; ters proxy tercih edin.
+
+### systemd güvenlik notları
+
+- `agent.env` dosyası `root:root` ve `0600` izinlerle tutulur.
+- Servis `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true` ve `PrivateTmp=true` gibi sıkılaştırmalarla çalışır.
+- Infisical CLI'ın oturum/önbellek dosyaları için `HOME=/var/lib/deploy-agent` kullanılır. Private registry kimlik bilgileri kullanılacaksa Docker config dosyası `/var/lib/deploy-agent/.docker/config.json` altına konabilir.
+- Docker socket erişimi `docker` grubu üzerinden verilir; bu da host üzerinde root yetkisine eşdeğerdir.
+
+## Webhook Kullanımı
+
+```bash
+curl -X POST "http://127.0.0.1:8000/v1/update" \
+  -H "Authorization: Bearer ${DEPLOY_WEBHOOK_SECRET}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "client_id": "<universal-auth-client-id>",
+    "client_secret": "<universal-auth-client-secret>",
+    "env": "prod"
+  }'
+```
+
+- `env` alanı isteğe bağlıdır; gönderilmezse `DEPLOY_DEFAULT_ENV` kullanılır.
+- `WEBHOOK_PATH` değiştirildiyse URL de buna göre değişir.
+- İstek, deploy tamamlanana kadar açık kalır ve sonucu döner.
+
+| Durum | Yanıt | Anlam |
+| --- | --- | --- |
+| `200` | `{"status":"updated"}` | Deploy başarılı |
+| `401` | `{"detail":"Unauthorized"}` | Bearer token geçersiz |
+| `409` | `{"detail":"Deploy already running"}` | Başka bir deploy sürüyor |
+| `422` | `{"detail":"Invalid payload"}` / `{"detail":"Invalid env"}` | Gövde veya ortam adı geçersiz |
+| `500` | `{"detail":"Deploy failed"}` | Giriş, Infisical veya Compose adımı başarısız |
+
+## GitHub Actions ve Release Akışı
+
+- **CI** (`.github/workflows/ci.yml`): pull request ve `main` push'larında `shellcheck`, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `docker compose config` ve push etmeden Docker imaj build'i çalışır.
+- **Release** (`.github/workflows/release.yml`): yalnızca `vX.Y.Z` biçimindeki etiketlerde çalışır. Önce CI kontrollerini çalıştırır, ardından:
+  - `linux/amd64` ve `linux/arm64` imajlarını GHCR'ye ve secret tanımlıysa Docker Hub'a gönderir (`X.Y.Z`, `X.Y`, `latest`).
+  - GitHub'ın amd64 ve arm64 runner'larında statik musl binary'leri derler; her mimari için systemd unit'leri, kurulum scriptleri ve README içeren `deploy-agent-linux-amd64.tar.gz` ve `deploy-agent-linux-arm64.tar.gz` paketlerini üretir.
+  - İki paketi ve birleştirilmiş `SHA256SUMS` dosyasını GitHub Release'e ekler.
+
+Release oluşturmak için:
+
+1. `Cargo.toml` içindeki `version` değerini güncelleyin (örnek `0.1.0`).
+2. Değişikliği commit'leyip `v0.1.0` gibi bir etiket push edin:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Etiket ile `Cargo.toml` sürümü uyuşmazsa release başarısız olur. GHCR push'u için ek secret gerekmez; `GITHUB_TOKEN` otomatik kullanılır.
+
+### Docker Hub'a otomatik yayın
+
+Release akışının imajı Docker Hub hesabınıza da göndermesi için repository ayarlarında (**Settings → Secrets and variables → Actions → New repository secret**) iki secret tanımlayın:
+
+| Secret | Açıklama |
+| --- | --- |
+| `DOCKERHUB_USERNAME` | Docker Hub kullanıcı adınız. |
+| `DOCKERHUB_TOKEN` | Docker Hub → Account settings → Personal access tokens bölümünden oluşturulan, **Read & Write** yetkili access token. |
+
+Bu secret'lar tanımlıysa release imajı `docker.io/<DOCKERHUB_USERNAME>/infisical-deploy-webhook` adresine `X.Y.Z`, `X.Y` ve `latest` etiketleriyle gönderilir. Tanımlı değilse release yine başarılı olur; yalnızca GHCR'ye push edilir ve workflow uyarı verir.
+
+İlk push'ta Docker Hub deposu otomatik oluşturulur. Sunucuların giriş yapmadan çekebilmesi için depo görünürlüğünü Docker Hub üzerinden **Public** yapın veya sunucuda `docker login` kullanın.
+
+Not: `linux/arm64` paketi GitHub'ın arm64 runner'ında derlenir; bu runner'lar herkese açık depolarda ücretsizdir. Özel depolarda kullanılabilirlik GitHub planınıza bağlıdır.
+
+GHCR paketi ilk yayında private olabilir. Sunucuların giriş yapmadan çekebilmesi için GitHub üzerinde paket ayarlarından görünürlüğü **Public** yapın veya sunucuda `docker login ghcr.io` kullanın.
+
+## Proje Yapısı
+
+```text
+src/main.rs                       HTTP sunucusu, auth ve deploy akışı
+src/config.rs                     Ortam değişkeni okuma ve doğrulama
+Dockerfile                        Çok aşamalı üretim imajı
+compose.yaml                      GHCR imajıyla çalıştırma
+.env.example                      Compose ortam örneği
+deploy/systemd/                   Service, socket ve env örnekleri
+scripts/install-systemd.sh        systemd kurulum scripti
+scripts/install.sh                GitHub Release'ten uzaktan kurulum scripti
+.github/workflows/                CI ve release akışları
+```
