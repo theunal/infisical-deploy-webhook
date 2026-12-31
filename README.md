@@ -106,7 +106,7 @@ docker build -t infisical-deploy-webhook:local .
 
 - systemd çalışan Linux (`linux-amd64` ve `linux-arm64` statik musl binary'leri yayınlanır).
 - Docker Engine ve Compose eklentisi (`docker compose version` çalışmalı).
-- Infisical CLI (`infisical` komutu `PATH` içinde olmalı; kurulum için Infisical CLI dokümantasyonuna bakın).
+- Infisical CLI (`infisical` komutu `PATH` içinde olmalı). Kurulum sırasında `PATH` içinde bulunamazsa script, GitHub’daki `Infisical/cli` son sürümünü SHA-256 doğrulamasıyla `/usr/local/bin/infisical` altına otomatik kurar. Belirli bir CLI sürümü için `INFISICAL_VERSION=0.46.5` verilebilir.
 - Hedef dizinde (`DEPLOY_APP_DIR`, varsayılan `/opt/app`) çalıştırılabilir bir Compose projesi.
 
 ### GitHub üzerinden tek komutla kurulum ve güncelleme
@@ -139,6 +139,7 @@ Kurulum ayarlarını komutun başında ortam değişkeni olarak verebilirsiniz:
 | `DEPLOY_APP_DIR` | Compose projesinin bulunduğu mutlak dizin. Belirtilirse dizin yoksa oluşturulur ve `agent.env` içine yazılır. | `/opt/app` |
 | `INSTALL_DIR` | `deploy-agent` binary'sinin kurulacağı mutlak dizin. Systemd unit'indeki `ExecStart` buna göre güncellenir. | `/usr/local/bin` |
 | `DEPLOY_WEBHOOK_SECRET` | Webhook Bearer anahtarı (en az 16 karakter; harf, rakam ve `._~+/=-`). Belirtilmezse ilk kurulumda rastgele 64 karakter üretilir, güncellemede mevcut değer korunur. | Rastgele |
+| `INFISICAL_VERSION` | Infisical CLI eksikse kurulacak sürüm (örnek `0.46.5` veya `v0.46.5`). | `latest` |
 | `PLATFORM` | Mimariyi zorlar (`amd64` veya `arm64`). | Otomatik (`uname -m`) |
 
 Örnek — 8080 portu, `/srv/myapp` compose dizini, `/opt/deploy-agent` binary dizini ve kendi webhook anahtarınızla kurulum:
@@ -228,8 +229,11 @@ Port ve dizinleri ortam değişkenleriyle doğrudan `install-systemd.sh` dosyas�
 ```bash
 sudo PORT=8080 DEPLOY_APP_DIR=/srv/myapp INSTALL_DIR=/opt/deploy-agent \
   DEPLOY_WEBHOOK_SECRET="uzun-ve-gizli-anahtariniz-1234" \
+  INFISICAL_VERSION=0.46.5 \
   ./scripts/install-systemd.sh --bin target/release/deploy-agent
 ```
+
+Infisical CLI sistemde yoksa `install-systemd.sh` ve uzaktan kurulum scripti `Infisical/cli` GitHub Release paketini indirip SHA-256 doğrulamasıyla `/usr/local/bin/infisical` altına kurar; komut bulunamazsa hata verip Infisical dokümantasyon bağlantısını gösterir.
 
 `install-systemd.sh` şunları yapar:
 

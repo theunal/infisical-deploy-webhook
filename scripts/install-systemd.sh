@@ -62,9 +62,13 @@ Environment variables:
                     allowed: letters, digits and ._~+/=-). Default: a random
                     64-hex secret on first install; an existing value is kept
                     on update unless this variable is provided.
+  INFISICAL_VERSION=TAG  Infisical CLI release to install when the CLI is
+                    missing (default: latest; for example 0.46.5 or v0.46.5).
 
 Requirements: systemd, Docker Engine + compose plugin, Infisical CLI.
-The webhook secret is printed at the end of the installation.
+If the Infisical CLI is missing, the script installs it to
+/usr/local/bin/infisical from Infisical/cli GitHub Releases after SHA-256
+verification. The webhook secret is printed at the end of the installation.
 After installation, edit /etc/deploy-agent/agent.env.
 EOF
 }
@@ -76,6 +80,94 @@ die() {
 
 info() {
     printf '%s\n' "$*"
+}
+
+install_infisical_cli() {
+    case "$(uname -m)" in
+        x86_64 | amd64)
+            _cli_arch="amd64"
+            ;;
+        aarch64 | arm64)
+            _cli_arch="arm64"
+            ;;
+        *)
+            die "Cannot install Infisical CLI automatically: unsupported architecture $(uname -m). Install it manually: https://infisical.com/docs/cli/overview"
+            ;;
+    esac
+
+    if [ -n "${INFISICAL_VERSION:-}" ] && [ "$INFISICAL_VERSION" != "latest" ]; then
+        _cli_tag=$INFISICAL_VERSION
+        case "$_cli_tag" in
+            v*) ;;
+            *) _cli_tag="v$_cli_tag" ;;
+        esac
+        case "$_cli_tag" in
+            *[!A-Za-z0-9._-]*) die "Invalid INFISICAL_VERSION: $INFISICAL_VERSION" ;;
+        esac
+        _cli_base="https://github.com/Infisical/cli/releases/download/${_cli_tag}"
+    else
+        _cli_base="https://github.com/Infisical/cli/releases/latest/download"
+    fi
+
+    if command -v curl >/dev/null 2>&1; then
+        _cli_get() {
+            curl -fsSL --retry 3 --connect-timeout 15 -o "$2" "$1"
+        }
+    elif command -v wget >/dev/null 2>&1; then
+        _cli_get() {
+            wget -q -T 15 -t 3 -O "$2" "$1"
+        }
+    else
+        die "Infisical CLI not found and neither curl nor wget is available. Install it manually: https://infisical.com/docs/cli/overview"
+    fi
+
+    step "Infisical CLI not found; installing it to /usr/local/bin/infisical..."
+    _cli_tmp=$(mktemp -d "${TMPDIR:-/tmp}/infisical-cli.XXXXXX") || die "Could not create a temporary directory"
+
+    _cli_get "${_cli_base}/checksums.txt" "${_cli_tmp}/checksums.txt" || {
+        rm -rf "$_cli_tmp"
+        die "Could not download Infisical CLI checksums from ${_cli_base}/checksums.txt"
+    }
+
+    _cli_asset=$(awk -v suffix="_linux_${_cli_arch}.tar.gz" '
+        $2 ~ /^cli_/ && substr($2, length($2) - length(suffix) + 1) == suffix { print $2; exit }
+    ' "${_cli_tmp}/checksums.txt")
+    [ -n "$_cli_asset" ] || {
+        rm -rf "$_cli_tmp"
+        die "Infisical CLI package for linux/${_cli_arch} not found in checksums.txt"
+    }
+    _cli_expected=$(awk -v asset="$_cli_asset" '$2 == asset { print tolower($1); exit }' "${_cli_tmp}/checksums.txt")
+    [ -n "$_cli_expected" ] || {
+        rm -rf "$_cli_tmp"
+        die "Checksum not found for ${_cli_asset}"
+    }
+
+    _cli_get "${_cli_base}/${_cli_asset}" "${_cli_tmp}/${_cli_asset}" || {
+        rm -rf "$_cli_tmp"
+        die "Could not download Infisical CLI package: ${_cli_base}/${_cli_asset}"
+    }
+    _cli_actual=$(sha256sum "${_cli_tmp}/${_cli_asset}" | awk '{ print tolower($1) }')
+    [ "$_cli_expected" = "$_cli_actual" ] || {
+        rm -rf "$_cli_tmp"
+        die "SHA-256 verification failed for Infisical CLI: ${_cli_asset}"
+    }
+
+    mkdir -p "${_cli_tmp}/extract"
+    tar -xzf "${_cli_tmp}/${_cli_asset}" -C "${_cli_tmp}/extract" || {
+        rm -rf "$_cli_tmp"
+        die "Could not extract Infisical CLI package: ${_cli_asset}"
+    }
+    [ -f "${_cli_tmp}/extract/infisical" ] || {
+        rm -rf "$_cli_tmp"
+        die "infisical binary not found in ${_cli_asset}"
+    }
+
+    install -m 0755 -o root -g root "${_cli_tmp}/extract/infisical" /usr/local/bin/.infisical.new
+    mv -f /usr/local/bin/.infisical.new /usr/local/bin/infisical
+    rm -rf "$_cli_tmp"
+    PATH="/usr/local/bin:$PATH"
+    export PATH
+    success "Installed Infisical CLI: /usr/local/bin/infisical"
 }
 
 success() {
@@ -200,12 +292,15 @@ fi
 [ -n "$BIN" ] || die "deploy-agent binary not found; use --bin PATH"
 [ -f "$BIN" ] || die "Binary not found: $BIN"
 
-for cmd in systemctl useradd groupadd usermod getent install od mktemp awk dirname; do
+for cmd in systemctl useradd groupadd usermod getent install od mktemp awk dirname \
+    sed grep tail tr cp tar sha256sum uname; do
     command -v "$cmd" >/dev/null 2>&1 || die "Required command not found: $cmd"
 done
 command -v docker >/dev/null 2>&1 || die "docker not found. Install Docker Engine first"
 docker compose version >/dev/null 2>&1 || die "docker compose plugin not found"
-command -v infisical >/dev/null 2>&1 || die "infisical CLI not found (https://infisical.com/docs/cli/overview)"
+if ! command -v infisical >/dev/null 2>&1; then
+    install_infisical_cli
+fi
 getent group docker >/dev/null 2>&1 || die "docker group not found. Check your Docker Engine installation"
 
 # Capture existing settings so updates preserve them unless overridden.
