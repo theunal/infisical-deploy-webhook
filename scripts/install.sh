@@ -2,6 +2,24 @@
 # Install or update deploy-agent from GitHub Releases as a systemd service.
 set -eu
 
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
+    C_RESET=$(printf '\033[0m')
+    C_BOLD=$(printf '\033[1m')
+    C_DIM=$(printf '\033[2m')
+    C_RED=$(printf '\033[31m')
+    C_GREEN=$(printf '\033[32m')
+    C_YELLOW=$(printf '\033[33m')
+    C_CYAN=$(printf '\033[36m')
+else
+    C_RESET=""
+    C_BOLD=""
+    C_DIM=""
+    C_RED=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_CYAN=""
+fi
+
 REPO="theunal/infisical-deploy-webhook"
 VERSION="latest"
 START_SERVICE=1
@@ -49,8 +67,24 @@ EOF
 }
 
 die() {
-    printf 'Error: %s\n' "$*" >&2
+    printf '%sError: %s%s\n' "$C_RED$C_BOLD" "$*" "$C_RESET" >&2
     exit 1
+}
+
+success() {
+    printf '%s%s%s\n' "$C_GREEN$C_BOLD" "$*" "$C_RESET"
+}
+
+warn() {
+    printf '%s%s%s\n' "$C_YELLOW" "$*" "$C_RESET"
+}
+
+step() {
+    printf '%s%s%s\n' "$C_BOLD$C_CYAN" "$*" "$C_RESET"
+}
+
+hint() {
+    printf '%s%s%s\n' "$C_DIM" "$*" "$C_RESET"
 }
 
 validate_port() {
@@ -185,9 +219,9 @@ if [ "$ASSUME_YES" -eq 0 ]; then
     fi
 
     if [ "$EXISTING" -eq 1 ]; then
-        info "Existing deploy-agent systemd installation detected. It will be updated and ${ENV_FILE} will be preserved."
+        step "Existing deploy-agent systemd installation detected. It will be updated and ${ENV_FILE} will be preserved."
     else
-        info "No existing deploy-agent systemd installation detected. A fresh installation will be performed."
+        step "No existing deploy-agent systemd installation detected. A fresh installation will be performed."
     fi
 
     [ -z "$PORT" ] || info "Requested port: ${PORT}"
@@ -195,7 +229,7 @@ if [ "$ASSUME_YES" -eq 0 ]; then
     [ -z "$INSTALL_DIR" ] || info "Requested binary directory: ${INSTALL_DIR}"
 
     while :; do
-        printf 'Platform [amd64/arm64] (default: %s): ' "$DEFAULT_ARCH" > /dev/tty
+        printf '%sPlatform [amd64/arm64] (default: %s): %s' "$C_BOLD" "$DEFAULT_ARCH" "$C_RESET" > /dev/tty
         IFS= read -r answer < /dev/tty || die "Input aborted."
         if [ -z "$answer" ]; then
             ARCH=$DEFAULT_ARCH
@@ -211,16 +245,16 @@ if [ "$ASSUME_YES" -eq 0 ]; then
                 break
                 ;;
             *)
-                printf "Invalid platform '%s'. Allowed values: amd64, arm64.\n" "$answer" > /dev/tty
+                printf "%sInvalid platform '%s'. Allowed values: amd64, arm64.%s\n" "$C_RED" "$answer" "$C_RESET" > /dev/tty
                 ;;
         esac
     done
 
     while :; do
         if [ "$EXISTING" -eq 1 ]; then
-            printf 'Update existing deploy-agent (%s) for linux/%s? [Y/n]: ' "$VERSION" "$ARCH" > /dev/tty
+            printf '%sUpdate existing deploy-agent (%s) for linux/%s? [Y/n]: %s' "$C_BOLD" "$VERSION" "$ARCH" "$C_RESET" > /dev/tty
         else
-            printf 'Install deploy-agent (%s) for linux/%s? [Y/n]: ' "$VERSION" "$ARCH" > /dev/tty
+            printf '%sInstall deploy-agent (%s) for linux/%s? [Y/n]: %s' "$C_BOLD" "$VERSION" "$ARCH" "$C_RESET" > /dev/tty
         fi
         IFS= read -r answer < /dev/tty || die "Input aborted."
         case "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" in
@@ -228,18 +262,18 @@ if [ "$ASSUME_YES" -eq 0 ]; then
                 break
                 ;;
             n | no)
-                info "Installation cancelled."
+                warn "Installation cancelled."
                 exit 0
                 ;;
             *)
-                printf 'Please answer yes (y) or no (n).\n' > /dev/tty
+                printf '%sPlease answer yes (y) or no (n).%s\n' "$C_YELLOW" "$C_RESET" > /dev/tty
                 ;;
         esac
     done
 else
-    info "Non-interactive mode (--yes): using platform linux/${ARCH}."
+    hint "Non-interactive mode (--yes): using platform linux/${ARCH}."
     if [ "$EXISTING" -eq 1 ]; then
-        info "Existing deploy-agent systemd installation detected. It will be updated and ${ENV_FILE} will be preserved."
+        step "Existing deploy-agent systemd installation detected. It will be updated and ${ENV_FILE} will be preserved."
     fi
     [ -z "$PORT" ] || info "Requested port: ${PORT}"
     [ -z "$DEPLOY_APP_DIR" ] || info "Requested compose directory: ${DEPLOY_APP_DIR}"
@@ -292,7 +326,7 @@ expected=$(awk -v asset="$ASSET" '$2 == asset { print tolower($1); exit }' "$TMP
 [ -n "$expected" ] || die "${ASSET} not found in SHA256SUMS"
 actual=$(sha256sum "$TMP_DIR/$ASSET" | awk '{ print tolower($1) }')
 [ "$expected" = "$actual" ] || die "SHA-256 verification failed: ${ASSET}"
-info "SHA-256 verified: ${ASSET}"
+success "SHA-256 verified: ${ASSET}"
 
 mkdir -p "$TMP_DIR/extract"
 tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR/extract" || die "Could not extract package: ${ASSET}"
@@ -300,56 +334,56 @@ tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR/extract" || die "Could not extract packa
 [ -f "$TMP_DIR/extract/deploy-agent" ] || die "deploy-agent not found in package"
 
 if [ "$EXISTING" -eq 1 ]; then
-    info "Updating systemd service..."
+    step "Updating systemd service..."
 else
-    info "Installing systemd service..."
+    step "Installing systemd service..."
 fi
 PORT="$PORT" DEPLOY_APP_DIR="$DEPLOY_APP_DIR" INSTALL_DIR="$INSTALL_DIR" \
     sh "$TMP_DIR/extract/scripts/install-systemd.sh" --bin "$TMP_DIR/extract/deploy-agent" < /dev/null
 
 print_summary() {
     if [ "$EXISTING" -eq 1 ]; then
-        info "Update complete."
+        success "Update complete."
     else
-        info "Installation complete."
+        success "Installation complete."
     fi
-    info "Webhook secret: sudo grep ^DEPLOY_WEBHOOK_SECRET= ${ENV_FILE}"
+    hint "Webhook secret: sudo grep ^DEPLOY_WEBHOOK_SECRET= ${ENV_FILE}"
 }
 
 if [ "$START_SERVICE" -eq 0 ]; then
-    info "Service was not enabled or started (--no-start)."
+    warn "Service was not enabled or started (--no-start)."
     print_summary
     exit 0
 fi
 
 if systemctl is-enabled --quiet deploy-agent.socket >/dev/null 2>&1; then
-    info "Socket activation is enabled; the existing activation mode is preserved."
+    step "Socket activation is enabled; the existing activation mode is preserved."
     if systemctl is-active --quiet deploy-agent.service >/dev/null 2>&1; then
         systemctl try-restart deploy-agent.service >/dev/null 2>&1 || true
-        info "Active deploy-agent.service restarted with the new binary."
+        success "Active deploy-agent.service restarted with the new binary."
     else
         info "The new binary will be used on the next socket-activated connection."
     fi
 else
     app_dir=$(sed -n 's/^[[:space:]]*DEPLOY_APP_DIR=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'")
     if [ -n "$app_dir" ] && [ ! -d "$app_dir" ]; then
-        info "Warning: DEPLOY_APP_DIR (${app_dir}) was not found; service was not enabled or started."
-        info "Edit ${ENV_FILE} and start it with: sudo systemctl enable --now deploy-agent.service"
+        warn "Warning: DEPLOY_APP_DIR (${app_dir}) was not found; service was not enabled or started."
+        hint "Edit ${ENV_FILE} and start it with: sudo systemctl enable --now deploy-agent.service"
         exit 0
     fi
 
     if systemctl enable --quiet deploy-agent.service && systemctl restart deploy-agent.service; then
         sleep 1
         if systemctl is-active --quiet deploy-agent.service; then
-            info "deploy-agent.service is enabled and running."
-            info "Logs: sudo journalctl -u deploy-agent -f"
+            success "deploy-agent.service is enabled and running."
+            hint "Logs: sudo journalctl -u deploy-agent -f"
         else
-            info "Warning: deploy-agent.service could not be started."
-            info "Check: sudo systemctl status deploy-agent.service && sudo journalctl -u deploy-agent -n 50 --no-pager"
+            warn "Warning: deploy-agent.service could not be started."
+            hint "Check: sudo systemctl status deploy-agent.service && sudo journalctl -u deploy-agent -n 50 --no-pager"
         fi
     else
-        info "Warning: deploy-agent.service could not be enabled or started."
-        info "Check: sudo systemctl status deploy-agent.service"
+        warn "Warning: deploy-agent.service could not be enabled or started."
+        hint "Check: sudo systemctl status deploy-agent.service"
     fi
 fi
 

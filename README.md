@@ -188,6 +188,7 @@ Notlar:
 - Etkileşimli sorular terminalden (`/dev/tty`) okunur; `curl ... | sudo sh` şeklinde çalıştırmak soruları engellemez.
 - Terminal yoksa `--yes` verilmesi gerekir; platform otomatik algılanır veya `--platform amd64|arm64` ile sabitlenebilir.
 - Kurulum scripti `amd64` ve `arm64` platformlarını destekler (`linux/amd64`, `linux/arm64`).
+- Script çıktıları terminalde renklidir; `NO_COLOR=1` veya `TERM=dumb` ile renkler kapatılabilir. Pipe/dosya çıktılarında ANSI kodu üretilmez.
 
 ### Release paketini elle kurma
 

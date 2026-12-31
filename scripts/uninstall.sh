@@ -2,6 +2,24 @@
 # Remove a systemd installation of deploy-agent. Run as root.
 set -eu
 
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
+    C_RESET=$(printf '\033[0m')
+    C_BOLD=$(printf '\033[1m')
+    C_DIM=$(printf '\033[2m')
+    C_RED=$(printf '\033[31m')
+    C_GREEN=$(printf '\033[32m')
+    C_YELLOW=$(printf '\033[33m')
+    C_CYAN=$(printf '\033[36m')
+else
+    C_RESET=""
+    C_BOLD=""
+    C_DIM=""
+    C_RED=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_CYAN=""
+fi
+
 REPO="theunal/infisical-deploy-webhook"
 SYSTEMD_DIR="/etc/systemd/system"
 SERVICE_FILE="$SYSTEMD_DIR/deploy-agent.service"
@@ -37,12 +55,28 @@ EOF
 }
 
 die() {
-    printf 'Error: %s\n' "$*" >&2
+    printf '%sError: %s%s\n' "$C_RED$C_BOLD" "$*" "$C_RESET" >&2
     exit 1
 }
 
 info() {
     printf '%s\n' "$*"
+}
+
+success() {
+    printf '%s%s%s\n' "$C_GREEN$C_BOLD" "$*" "$C_RESET"
+}
+
+warn() {
+    printf '%s%s%s\n' "$C_YELLOW" "$*" "$C_RESET"
+}
+
+step() {
+    printf '%s%s%s\n' "$C_BOLD$C_CYAN" "$*" "$C_RESET"
+}
+
+hint() {
+    printf '%s%s%s\n' "$C_DIM" "$*" "$C_RESET"
 }
 
 validate_abs_path() {
@@ -122,47 +156,47 @@ if ( : < /dev/tty > /dev/tty ) 2>/dev/null; then
     HAS_TTY=1
 fi
 
-info "The following deploy-agent components will be removed:"
+step "The following deploy-agent components will be removed:"
 info "  - systemd units: ${SERVICE_FILE}, ${SOCKET_FILE} (including drop-ins)"
 info "  - binary: ${BINARY}"
 if [ "$KEEP_CONFIG" -eq 1 ]; then
-    info "  - configuration: ${ENV_DIR} (kept because of --keep-config)"
+    warn "  - configuration: ${ENV_DIR} (kept because of --keep-config)"
 else
     info "  - configuration: ${ENV_DIR}"
 fi
 info "  - service user/group: ${SERVICE_USER}"
 info "  - state directory: ${STATE_DIR}"
-info "The Compose project directory (DEPLOY_APP_DIR) and journal logs will be kept."
+hint "The Compose project directory (DEPLOY_APP_DIR) and journal logs will be kept."
 
 if [ "$ASSUME_YES" -eq 0 ]; then
     if [ "$HAS_TTY" -eq 0 ]; then
         die "No interactive terminal available. Re-run with --yes to remove without confirmation."
     fi
     while :; do
-        printf 'Remove deploy-agent from this system? [y/N]: ' > /dev/tty
+        printf '%sRemove deploy-agent from this system? [y/N]: %s' "$C_BOLD" "$C_RESET" > /dev/tty
         IFS= read -r answer < /dev/tty || die "Input aborted."
         case "$answer" in
             "" | n | N | no | NO | No)
-                info "Removal cancelled."
+                warn "Removal cancelled."
                 exit 0
                 ;;
             y | Y | yes | YES | Yes)
                 break
                 ;;
             *)
-                info "Please answer yes (y) or no (n)."
+                printf '%sPlease answer yes (y) or no (n).%s\n' "$C_YELLOW" "$C_RESET" > /dev/tty
                 ;;
         esac
     done
 fi
 
-info "Stopping and disabling services..."
+step "Stopping and disabling services..."
 systemctl disable --now deploy-agent.socket >/dev/null 2>&1 || true
 systemctl disable --now deploy-agent.service >/dev/null 2>&1 || true
 systemctl stop deploy-agent.socket >/dev/null 2>&1 || true
 systemctl stop deploy-agent.service >/dev/null 2>&1 || true
 
-info "Removing systemd units..."
+step "Removing systemd units..."
 rm -f "$SERVICE_FILE" "$SOCKET_FILE"
 rm -rf "$SYSTEMD_DIR/deploy-agent.service.d" "$SYSTEMD_DIR/deploy-agent.socket.d"
 rm -f "$SYSTEMD_DIR/multi-user.target.wants/deploy-agent.service" \
@@ -171,21 +205,21 @@ rm -f "$SYSTEMD_DIR/multi-user.target.wants/deploy-agent.service" \
 systemctl daemon-reload >/dev/null 2>&1 || true
 systemctl reset-failed deploy-agent.service deploy-agent.socket >/dev/null 2>&1 || true
 
-info "Removing binary..."
+step "Removing binary..."
 rm -f "$BINARY" "$INSTALL_DIR/.deploy-agent.new"
 if [ "$INSTALL_DIR" != "/usr/local/bin" ] && [ "$INSTALL_DIR" != "/usr/bin" ] && [ "$INSTALL_DIR" != "/bin" ]; then
     rmdir "$INSTALL_DIR" 2>/dev/null || true
 fi
 
 if [ "$KEEP_CONFIG" -eq 1 ]; then
-    info "Keeping configuration: ${ENV_DIR}"
+    warn "Keeping configuration: ${ENV_DIR}"
 else
-    info "Removing configuration: ${ENV_DIR}"
+    step "Removing configuration: ${ENV_DIR}"
     rm -rf "$ENV_DIR"
 fi
 
 if id -u "$SERVICE_USER" >/dev/null 2>&1; then
-    info "Removing service user: ${SERVICE_USER}"
+    step "Removing service user: ${SERVICE_USER}"
     if command -v userdel >/dev/null 2>&1; then
         userdel "$SERVICE_USER" >/dev/null 2>&1 || true
     fi
@@ -197,8 +231,8 @@ if getent group "$SERVICE_USER" >/dev/null 2>&1; then
 fi
 rm -rf "$STATE_DIR"
 
-info "Removal complete."
+success "Removal complete."
 if [ "$KEEP_CONFIG" -eq 1 ]; then
-    info "Configuration was kept at ${ENV_DIR}."
+    hint "Configuration was kept at ${ENV_DIR}."
 fi
-info "The Compose project (DEPLOY_APP_DIR) and journal logs were not removed."
+hint "The Compose project (DEPLOY_APP_DIR) and journal logs were not removed."

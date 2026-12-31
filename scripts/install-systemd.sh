@@ -2,6 +2,24 @@
 # Install or update deploy-agent as a systemd service. Run as root.
 set -eu
 
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
+    C_RESET=$(printf '\033[0m')
+    C_BOLD=$(printf '\033[1m')
+    C_DIM=$(printf '\033[2m')
+    C_RED=$(printf '\033[31m')
+    C_GREEN=$(printf '\033[32m')
+    C_YELLOW=$(printf '\033[33m')
+    C_CYAN=$(printf '\033[36m')
+else
+    C_RESET=""
+    C_BOLD=""
+    C_DIM=""
+    C_RED=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_CYAN=""
+fi
+
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 ROOT_DIR=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 SYSTEMD_DIR="$ROOT_DIR/deploy/systemd"
@@ -46,8 +64,28 @@ EOF
 }
 
 die() {
-    printf 'Error: %s\n' "$*" >&2
+    printf '%sError: %s%s\n' "$C_RED$C_BOLD" "$*" "$C_RESET" >&2
     exit 1
+}
+
+info() {
+    printf '%s\n' "$*"
+}
+
+success() {
+    printf '%s%s%s\n' "$C_GREEN$C_BOLD" "$*" "$C_RESET"
+}
+
+warn() {
+    printf '%s%s%s\n' "$C_YELLOW" "$*" "$C_RESET"
+}
+
+step() {
+    printf '%s%s%s\n' "$C_BOLD$C_CYAN" "$*" "$C_RESET"
+}
+
+hint() {
+    printf '%s%s%s\n' "$C_DIM" "$*" "$C_RESET"
 }
 
 random_hex() {
@@ -243,7 +281,7 @@ install -d -m 0755 -o root -g root "$INSTALL_DIR"
 # Replace the binary atomically.
 install -m 0755 -o root -g root "$BIN" "$INSTALL_DIR/.deploy-agent.new"
 mv -f "$INSTALL_DIR/.deploy-agent.new" "$INSTALL_DIR/deploy-agent"
-printf 'Installed binary: %s/deploy-agent\n' "$INSTALL_DIR"
+success "Installed binary: ${INSTALL_DIR}/deploy-agent"
 
 # systemd unit files. The socket unit is installed but not enabled automatically.
 sed_escape() {
@@ -292,7 +330,7 @@ if [ ! -f "$ENV_FILE" ]; then
     chmod 0600 "$tmp_file"
     chown root:root "$tmp_file"
     mv "$tmp_file" "$ENV_FILE"
-    printf 'Created: %s (with a random secret)\n' "$ENV_FILE"
+    success "Created: ${ENV_FILE} (with a random secret)"
 else
     if [ "$port_explicit" -eq 1 ]; then
         set_env_value "LISTEN_ADDR" "${listen_host}:${PORT}" "$ENV_FILE"
@@ -300,7 +338,7 @@ else
     if [ -n "$DEPLOY_APP_DIR" ]; then
         set_env_value "DEPLOY_APP_DIR" "$DEPLOY_APP_DIR" "$ENV_FILE"
     fi
-    printf 'Existing configuration preserved: %s\n' "$ENV_FILE"
+    step "Existing configuration preserved: ${ENV_FILE}"
 fi
 
 if [ -n "$DEPLOY_APP_DIR" ]; then
@@ -309,21 +347,22 @@ if [ -n "$DEPLOY_APP_DIR" ]; then
     fi
     if [ ! -d "$DEPLOY_APP_DIR" ]; then
         install -d -m 0755 -o root -g root "$DEPLOY_APP_DIR"
-        printf 'Created DEPLOY_APP_DIR: %s\n' "$DEPLOY_APP_DIR"
+        success "Created DEPLOY_APP_DIR: ${DEPLOY_APP_DIR}"
     fi
 fi
 
 systemctl daemon-reload
 
-printf '\nInstallation complete.\n'
-printf '1) Edit settings: %s\n' "$ENV_FILE"
-printf '   Show the secret: sudo grep ^DEPLOY_WEBHOOK_SECRET= %s\n' "$ENV_FILE"
-printf '   Active port: %s; compose directory: %s\n' "$PORT" "$(sed -n 's/^DEPLOY_APP_DIR=//p' "$ENV_FILE" | tail -n 1)"
-printf '   Place compose.yaml (or docker-compose.yml) under DEPLOY_APP_DIR.\n'
-printf '2) For direct mode:\n'
-printf '   sudo systemctl enable --now deploy-agent.service\n'
-printf '   sudo journalctl -u deploy-agent -f\n'
-printf '3) For optional socket activation (instead of direct mode):\n'
-printf '   Set IDLE_EXIT_SECS=60 in %s and adjust the port in deploy-agent.socket.\n' "$ENV_FILE"
-printf '   sudo systemctl disable --now deploy-agent.service\n'
-printf '   sudo systemctl enable --now deploy-agent.socket\n'
+printf '\n'
+success "Installation complete."
+step "1) Edit settings: ${ENV_FILE}"
+hint "   Show the secret: sudo grep ^DEPLOY_WEBHOOK_SECRET= ${ENV_FILE}"
+info "   Active port: ${PORT}; compose directory: $(sed -n 's/^DEPLOY_APP_DIR=//p' "$ENV_FILE" | tail -n 1)"
+info "   Place compose.yaml (or docker-compose.yml) under DEPLOY_APP_DIR."
+step "2) For direct mode:"
+hint "   sudo systemctl enable --now deploy-agent.service"
+hint "   sudo journalctl -u deploy-agent -f"
+step "3) For optional socket activation (instead of direct mode):"
+hint "   Set IDLE_EXIT_SECS=60 in ${ENV_FILE} and adjust the port in deploy-agent.socket."
+hint "   sudo systemctl disable --now deploy-agent.service"
+hint "   sudo systemctl enable --now deploy-agent.socket"
