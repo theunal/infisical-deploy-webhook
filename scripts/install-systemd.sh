@@ -8,16 +8,37 @@ SYSTEMD_DIR="$ROOT_DIR/deploy/systemd"
 ENV_EXAMPLE="$SYSTEMD_DIR/deploy-agent.env.example"
 ENV_DIR="/etc/deploy-agent"
 ENV_FILE="$ENV_DIR/agent.env"
+SERVICE_FILE="/etc/systemd/system/deploy-agent.service"
+SOCKET_FILE="/etc/systemd/system/deploy-agent.socket"
 BIN=""
+
+PORT="${PORT:-}"
+DEPLOY_APP_DIR="${DEPLOY_APP_DIR:-}"
+INSTALL_DIR="${INSTALL_DIR:-}"
 
 usage() {
     cat <<'EOF'
 Usage: sudo ./scripts/install-systemd.sh [--bin /path/to/deploy-agent]
 
+This script installs a fresh systemd service or updates an existing one.
+Existing /etc/deploy-agent/agent.env is preserved unless its values are
+explicitly overridden through the environment variables below.
+
 Options:
-  --bin PATH   deploy-agent binary to install.
-               Default: ./deploy-agent or ./target/release/deploy-agent
-  -h, --help   Show this help.
+  --bin PATH        deploy-agent binary to install.
+                    Default: ./deploy-agent or ./target/release/deploy-agent
+  -h, --help        Show this help.
+
+Environment variables:
+  PORT=1-65535      HTTP listen port (default: 8000, or the existing value).
+                    Updates LISTEN_ADDR in agent.env and ListenStream in the
+                    socket unit.
+  DEPLOY_APP_DIR=DIR  Compose project directory (default: /opt/app).
+                    Must be an absolute path. Created if it does not exist.
+                    Writes DEPLOY_APP_DIR in agent.env.
+  INSTALL_DIR=DIR   Directory for the deploy-agent binary (default:
+                    /usr/local/bin, or the existing ExecStart directory).
+                    Must be an absolute path.
 
 Requirements: systemd, Docker Engine + compose plugin, Infisical CLI.
 After installation, edit /etc/deploy-agent/agent.env.
@@ -31,6 +52,44 @@ die() {
 
 random_hex() {
     od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
+}
+
+validate_port() {
+    value=$1
+    case "$value" in
+        '' | *[!0-9]*) die "Invalid PORT: '$value'. Allowed values: 1-65535." ;;
+    esac
+    [ "${#value}" -le 5 ] || die "Invalid PORT: '$value'. Allowed values: 1-65535."
+    [ "$value" -ge 1 ] && [ "$value" -le 65535 ] || die "Invalid PORT: '$value'. Allowed values: 1-65535."
+}
+
+validate_abs_path() {
+    name=$1
+    value=$2
+    case "$value" in
+        /*) ;;
+        *) die "$name must be an absolute path: $value" ;;
+    esac
+    case "$value" in
+        *'
+'*) die "$name must not contain newlines" ;;
+    esac
+}
+
+set_env_value() {
+    key=$1
+    value=$2
+    file=$3
+    dir=$(dirname -- "$file")
+    tmp_file=$(mktemp "$dir/.agent.env.XXXXXX")
+    awk -v key="$key" -v value="$value" '
+        index($0, key "=") == 1 { print key "=" value; found = 1; next }
+        { print }
+        END { if (!found) print key "=" value }
+    ' "$file" > "$tmp_file"
+    chmod 0600 "$tmp_file"
+    chown root:root "$tmp_file"
+    mv "$tmp_file" "$file"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -64,6 +123,16 @@ for file in \
     [ -f "$file" ] || die "Required file not found: $file"
 done
 
+if [ -n "$PORT" ]; then
+    validate_port "$PORT"
+fi
+if [ -n "$DEPLOY_APP_DIR" ]; then
+    validate_abs_path "DEPLOY_APP_DIR" "$DEPLOY_APP_DIR"
+fi
+if [ -n "$INSTALL_DIR" ]; then
+    validate_abs_path "INSTALL_DIR" "$INSTALL_DIR"
+fi
+
 if [ -z "$BIN" ]; then
     for candidate in "$ROOT_DIR/deploy-agent" "$ROOT_DIR/target/release/deploy-agent"; do
         if [ -f "$candidate" ]; then
@@ -75,13 +144,82 @@ fi
 [ -n "$BIN" ] || die "deploy-agent binary not found; use --bin PATH"
 [ -f "$BIN" ] || die "Binary not found: $BIN"
 
-for cmd in systemctl useradd groupadd usermod getent install od; do
+for cmd in systemctl useradd groupadd usermod getent install od mktemp awk dirname; do
     command -v "$cmd" >/dev/null 2>&1 || die "Required command not found: $cmd"
 done
 command -v docker >/dev/null 2>&1 || die "docker not found. Install Docker Engine first"
 docker compose version >/dev/null 2>&1 || die "docker compose plugin not found"
 command -v infisical >/dev/null 2>&1 || die "infisical CLI not found (https://infisical.com/docs/cli/overview)"
 getent group docker >/dev/null 2>&1 || die "docker group not found. Check your Docker Engine installation"
+
+# Capture existing settings so updates preserve them unless overridden.
+existing_exec=""
+existing_listen_addr=""
+existing_socket_listen=""
+if [ -f "$SERVICE_FILE" ]; then
+    existing_exec=$(sed -n 's/^ExecStart=//p' "$SERVICE_FILE" | tail -n 1)
+fi
+if [ -f "$ENV_FILE" ]; then
+    existing_listen_addr=$(sed -n 's/^[[:space:]]*LISTEN_ADDR=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'")
+fi
+if [ -f "$SOCKET_FILE" ]; then
+    existing_socket_listen=$(sed -n 's/^ListenStream=//p' "$SOCKET_FILE" | tail -n 1)
+fi
+
+# Determine the binary installation directory.
+if [ -z "$INSTALL_DIR" ]; then
+    if [ -n "$existing_exec" ]; then
+        existing_dir=$(dirname -- "$existing_exec")
+        case "$existing_dir" in
+            /*) INSTALL_DIR=$existing_dir ;;
+            *) INSTALL_DIR="/usr/local/bin" ;;
+        esac
+    else
+        INSTALL_DIR="/usr/local/bin"
+    fi
+fi
+
+# Determine the listen host and port.
+listen_host="127.0.0.1"
+if [ -n "$existing_listen_addr" ]; then
+    case "$existing_listen_addr" in
+        *:*) listen_host=${existing_listen_addr%:*} ;;
+    esac
+fi
+socket_host="127.0.0.1"
+if [ -n "$existing_socket_listen" ]; then
+    case "$existing_socket_listen" in
+        *:*) socket_host=${existing_socket_listen%:*} ;;
+    esac
+fi
+
+if [ -n "$PORT" ]; then
+    port_explicit=1
+else
+    port_explicit=0
+    PORT=8000
+    if [ -n "$existing_listen_addr" ]; then
+        existing_port=${existing_listen_addr##*:}
+        case "$existing_port" in
+            '' | *[!0-9]*) ;;
+            *)
+                if [ "${#existing_port}" -le 5 ] && [ "$existing_port" -ge 1 ] && [ "$existing_port" -le 65535 ]; then
+                    PORT=$existing_port
+                fi
+                ;;
+        esac
+    elif [ -n "$existing_socket_listen" ]; then
+        existing_port=${existing_socket_listen##*:}
+        case "$existing_port" in
+            '' | *[!0-9]*) ;;
+            *)
+                if [ "${#existing_port}" -le 5 ] && [ "$existing_port" -ge 1 ] && [ "$existing_port" -le 65535 ]; then
+                    PORT=$existing_port
+                fi
+                ;;
+        esac
+    fi
+fi
 
 # Service user and group.
 if ! getent group deploy-agent >/dev/null 2>&1; then
@@ -96,15 +234,44 @@ if ! id -nG deploy-agent | tr ' ' '\n' | grep -qx docker; then
 fi
 install -d -m 0750 -o deploy-agent -g deploy-agent /var/lib/deploy-agent
 
+# Binary installation directory.
+if [ -e "$INSTALL_DIR" ] && [ ! -d "$INSTALL_DIR" ]; then
+    die "INSTALL_DIR exists but is not a directory: $INSTALL_DIR"
+fi
+install -d -m 0755 -o root -g root "$INSTALL_DIR"
+
 # Replace the binary atomically.
-install -m 0755 -o root -g root "$BIN" /usr/local/bin/deploy-agent.new
-mv -f /usr/local/bin/deploy-agent.new /usr/local/bin/deploy-agent
+install -m 0755 -o root -g root "$BIN" "$INSTALL_DIR/.deploy-agent.new"
+mv -f "$INSTALL_DIR/.deploy-agent.new" "$INSTALL_DIR/deploy-agent"
+printf 'Installed binary: %s/deploy-agent\n' "$INSTALL_DIR"
 
 # systemd unit files. The socket unit is installed but not enabled automatically.
-install -m 0644 -o root -g root "$SYSTEMD_DIR/deploy-agent.service" /etc/systemd/system/deploy-agent.service
-install -m 0644 -o root -g root "$SYSTEMD_DIR/deploy-agent.socket" /etc/systemd/system/deploy-agent.socket
+sed_escape() {
+    printf '%s' "$1" | sed 's/[\\&|]/\\&/g'
+}
+unit_tmp=$(mktemp "${TMPDIR:-/tmp}/deploy-agent-unit.XXXXXX")
+escaped_install_dir=$(sed_escape "$INSTALL_DIR")
+sed "s|^ExecStart=.*|ExecStart=${escaped_install_dir}/deploy-agent|" \
+    "$SYSTEMD_DIR/deploy-agent.service" > "$unit_tmp"
+install -m 0644 -o root -g root "$unit_tmp" "$SERVICE_FILE"
+rm -f "$unit_tmp"
 
-# Example and initial configuration file. Never overwrite an existing agent.env.
+socket_tmp=$(mktemp "${TMPDIR:-/tmp}/deploy-agent-socket.XXXXXX")
+if [ "$port_explicit" -eq 1 ]; then
+    sed "s|^ListenStream=.*|ListenStream=${socket_host}:${PORT}|" \
+        "$SYSTEMD_DIR/deploy-agent.socket" > "$socket_tmp"
+elif [ -n "$existing_socket_listen" ]; then
+    escaped_socket_listen=$(sed_escape "$existing_socket_listen")
+    sed "s|^ListenStream=.*|ListenStream=${escaped_socket_listen}|" \
+        "$SYSTEMD_DIR/deploy-agent.socket" > "$socket_tmp"
+else
+    cp "$SYSTEMD_DIR/deploy-agent.socket" "$socket_tmp"
+fi
+install -m 0644 -o root -g root "$socket_tmp" "$SOCKET_FILE"
+rm -f "$socket_tmp"
+
+# Example and configuration file. Existing agent.env is never overwritten
+# unless a specific value is explicitly provided through the environment.
 install -d -m 0750 -o root -g root "$ENV_DIR"
 install -m 0640 -o root -g root "$ENV_EXAMPLE" "$ENV_DIR/agent.env.example"
 
@@ -112,12 +279,38 @@ if [ ! -f "$ENV_FILE" ]; then
     secret=$(random_hex)
     tmp_file=$(mktemp "$ENV_DIR/.agent.env.XXXXXX")
     sed "s|^DEPLOY_WEBHOOK_SECRET=.*|DEPLOY_WEBHOOK_SECRET=$secret|" "$ENV_EXAMPLE" > "$tmp_file"
+    if [ "$port_explicit" -eq 1 ]; then
+        escaped_listen=$(sed_escape "${listen_host}:${PORT}")
+        sed "s|^LISTEN_ADDR=.*|LISTEN_ADDR=${escaped_listen}|" "$tmp_file" > "$tmp_file.2"
+        mv "$tmp_file.2" "$tmp_file"
+    fi
+    if [ -n "$DEPLOY_APP_DIR" ]; then
+        escaped_app_dir=$(sed_escape "$DEPLOY_APP_DIR")
+        sed "s|^DEPLOY_APP_DIR=.*|DEPLOY_APP_DIR=${escaped_app_dir}|" "$tmp_file" > "$tmp_file.2"
+        mv "$tmp_file.2" "$tmp_file"
+    fi
     chmod 0600 "$tmp_file"
     chown root:root "$tmp_file"
     mv "$tmp_file" "$ENV_FILE"
     printf 'Created: %s (with a random secret)\n' "$ENV_FILE"
 else
+    if [ "$port_explicit" -eq 1 ]; then
+        set_env_value "LISTEN_ADDR" "${listen_host}:${PORT}" "$ENV_FILE"
+    fi
+    if [ -n "$DEPLOY_APP_DIR" ]; then
+        set_env_value "DEPLOY_APP_DIR" "$DEPLOY_APP_DIR" "$ENV_FILE"
+    fi
     printf 'Existing configuration preserved: %s\n' "$ENV_FILE"
+fi
+
+if [ -n "$DEPLOY_APP_DIR" ]; then
+    if [ -e "$DEPLOY_APP_DIR" ] && [ ! -d "$DEPLOY_APP_DIR" ]; then
+        die "DEPLOY_APP_DIR exists but is not a directory: $DEPLOY_APP_DIR"
+    fi
+    if [ ! -d "$DEPLOY_APP_DIR" ]; then
+        install -d -m 0755 -o root -g root "$DEPLOY_APP_DIR"
+        printf 'Created DEPLOY_APP_DIR: %s\n' "$DEPLOY_APP_DIR"
+    fi
 fi
 
 systemctl daemon-reload
@@ -125,6 +318,7 @@ systemctl daemon-reload
 printf '\nInstallation complete.\n'
 printf '1) Edit settings: %s\n' "$ENV_FILE"
 printf '   Show the secret: sudo grep ^DEPLOY_WEBHOOK_SECRET= %s\n' "$ENV_FILE"
+printf '   Active port: %s; compose directory: %s\n' "$PORT" "$(sed -n 's/^DEPLOY_APP_DIR=//p' "$ENV_FILE" | tail -n 1)"
 printf '   Place compose.yaml (or docker-compose.yml) under DEPLOY_APP_DIR.\n'
 printf '2) For direct mode:\n'
 printf '   sudo systemctl enable --now deploy-agent.service\n'

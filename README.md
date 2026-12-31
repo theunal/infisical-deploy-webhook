@@ -131,13 +131,29 @@ Mevcut systemd kurulumu bulunursa onay sorusu `Update existing deploy-agent (lat
 - Kurulumu iptal etmek için onay sorusuna `n` yazın.
 - Sürüm etiketi girmeniz gerekmez; GitHub'daki en son release otomatik seçilir.
 
-Etkileşim olmadan (örneğin otomasyon veya CI için) varsayılanları kabul etmek için:
+Kurulum ayarlarını komutun başında ortam değişkeni olarak verebilirsiniz:
+
+| Değişken | Açıklama | Varsayılan |
+| --- | --- | --- |
+| `PORT` | HTTP dinleme portu (`1-65535`). `agent.env` içindeki `LISTEN_ADDR` ve socket unit'indeki `ListenStream` değerini günceller. | `8000` |
+| `DEPLOY_APP_DIR` | Compose projesinin bulunduğu mutlak dizin. Belirtilirse dizin yoksa oluşturulur ve `agent.env` içine yazılır. | `/opt/app` |
+| `INSTALL_DIR` | `deploy-agent` binary'sinin kurulacağı mutlak dizin. Systemd unit'indeki `ExecStart` buna göre güncellenir. | `/usr/local/bin` |
+| `PLATFORM` | Mimariyi zorlar (`amd64` veya `arm64`). | Otomatik (`uname -m`) |
+
+Örnek — 8080 portu, `/srv/myapp` compose dizini ve `/opt/deploy-agent` binary dizini ile kurulum:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
+  | sudo PORT=8080 DEPLOY_APP_DIR=/srv/myapp INSTALL_DIR=/opt/deploy-agent sh
+```
+
+Varsayılanları etkileşimsiz kabul etmek için (`--yes` eklendiğinde `PORT` verilmezse `8000`, `DEPLOY_APP_DIR` verilmezse `/opt/app` kullanılır):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh | sudo sh -s -- --yes
 ```
 
-Platformu ve/veya sürümü elle sabitlemek için:
+Platformu, sürümü veya portu elle sabitlemek için:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
@@ -145,12 +161,17 @@ curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/ma
 
 curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
   | sudo sh -s -- --version v0.1.0 --yes
+
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
+  | sudo PORT=8080 sh -s -- --yes
 ```
 
 Mevcut kurulum algılanırsa script güncelleme yapar:
 
-- `/etc/deploy-agent/agent.env` dosyası korunur.
+- `/etc/deploy-agent/agent.env` dosyası korunur. Yalnızca `PORT` veya `DEPLOY_APP_DIR` açıkça verilmişse ilgili değer güncellenir.
 - Binary ve systemd unit dosyaları yenilenir.
+- `INSTALL_DIR` verilmemişse mevcut `ExecStart` dizini korunur.
+- `PORT` verilmemişse mevcut port (`agent.env` ve socket unit'i) korunur.
 - Doğrudan modda servis etkinleştirilip yeni binary ile yeniden başlatılır.
 - Socket activation etkinse bu kip korunur; servis çalışıyorsa yeniden başlatılır, boştaysa yeni binary bir sonraki bağlantıda kullanılır.
 
@@ -191,11 +212,20 @@ Kaynaktan kurulum için Linux üzerinde `cargo build --release` sonrasında:
 sudo ./scripts/install-systemd.sh --bin target/release/deploy-agent
 ```
 
+Port ve dizinleri ortam değişkenleriyle doğrudan `install-systemd.sh` dosyasına da verebilirsiniz:
+
+```bash
+sudo PORT=8080 DEPLOY_APP_DIR=/srv/myapp INSTALL_DIR=/opt/deploy-agent \
+  ./scripts/install-systemd.sh --bin target/release/deploy-agent
+```
+
 `install-systemd.sh` şunları yapar:
 
 - `deploy-agent` sistem kullanıcısını ve grubunu oluşturur, kullanıcıyı `docker` grubuna ekler.
-- Binary'yi `/usr/local/bin/deploy-agent` altına, unit dosyalarını `/etc/systemd/system/` altına kopyalar; mevcut kurulumda bunları günceller.
-- `/etc/deploy-agent/agent.env` dosyasını ilk kurulumda rastgele bir secret ile oluşturur; mevcut dosyayı **asla ezmez**.
+- Binary'yi `INSTALL_DIR` (varsayılan `/usr/local/bin`) altına `deploy-agent` adıyla kopyalar; unit dosyalarını `/etc/systemd/system/` altına yazar ve mevcut kurulumda bunları günceller.
+- `/etc/deploy-agent/agent.env` dosyasını ilk kurulumda rastgele bir secret ile oluşturur; mevcut dosyayı **asla ezmez** (yalnızca açıkça verilen `PORT` / `DEPLOY_APP_DIR` değerlerini günceller).
+- `PORT` verilmişse `LISTEN_ADDR` ve socket unit'indeki `ListenStream` değerini bu portla günceller.
+- `DEPLOY_APP_DIR` verilmiş ve dizin yoksa oluşturur.
 - `systemctl daemon-reload` çalıştırır; servisi kendiliğinden başlatmaz (uzak kurulum scripti ayrıca etkinleştirip başlatır).
 
 Ardından ayarları düzenleyin:

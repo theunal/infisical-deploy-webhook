@@ -8,12 +8,16 @@ START_SERVICE=1
 ASSUME_YES=0
 ENV_FILE="/etc/deploy-agent/agent.env"
 PLATFORM="${PLATFORM:-}"
+PORT="${PORT:-}"
+DEPLOY_APP_DIR="${DEPLOY_APP_DIR:-}"
+INSTALL_DIR="${INSTALL_DIR:-}"
 
 usage() {
     cat <<EOF
 Usage:
   curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo sh
   curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo sh -s -- --yes
+  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo PORT=8080 DEPLOY_APP_DIR=/srv/app sh
   curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo sh -s -- --platform arm64 --yes
 
 The script detects the platform automatically, asks for confirmation, and can
@@ -28,6 +32,17 @@ Options:
 
 Environment variables:
   PLATFORM=amd64|arm64   Same as --platform.
+  PORT=1-65535           HTTP listen port (default: 8000, or existing value).
+                         Updates LISTEN_ADDR in ${ENV_FILE} and ListenStream
+                         in deploy-agent.socket.
+  DEPLOY_APP_DIR=DIR     Compose project directory (default: /opt/app).
+                         Must be an absolute path. Created if missing.
+  INSTALL_DIR=DIR        Directory for the deploy-agent binary (default:
+                         /usr/local/bin, or existing ExecStart directory).
+                         Must be an absolute path.
+
+When updating, existing settings are preserved unless the corresponding
+environment variable is provided.
 
 Supported platforms: linux/amd64 (x86_64), linux/arm64 (aarch64).
 EOF
@@ -36,6 +51,28 @@ EOF
 die() {
     printf 'Error: %s\n' "$*" >&2
     exit 1
+}
+
+validate_port() {
+    value=$1
+    case "$value" in
+        '' | *[!0-9]*) die "Invalid PORT: '$value'. Allowed values: 1-65535." ;;
+    esac
+    [ "${#value}" -le 5 ] || die "Invalid PORT: '$value'. Allowed values: 1-65535."
+    [ "$value" -ge 1 ] && [ "$value" -le 65535 ] || die "Invalid PORT: '$value'. Allowed values: 1-65535."
+}
+
+validate_abs_path() {
+    name=$1
+    value=$2
+    case "$value" in
+        /*) ;;
+        *) die "$name must be an absolute path: $value" ;;
+    esac
+    case "$value" in
+        *'
+'*) die "$name must not contain newlines" ;;
+    esac
 }
 
 info() {
@@ -88,6 +125,16 @@ for cmd in uname tar sha256sum mktemp awk grep sed tail tr; do
 done
 
 [ "$(uname -s)" = "Linux" ] || die "This script only supports Linux"
+
+if [ -n "$PORT" ]; then
+    validate_port "$PORT"
+fi
+if [ -n "$DEPLOY_APP_DIR" ]; then
+    validate_abs_path "DEPLOY_APP_DIR" "$DEPLOY_APP_DIR"
+fi
+if [ -n "$INSTALL_DIR" ]; then
+    validate_abs_path "INSTALL_DIR" "$INSTALL_DIR"
+fi
 
 DEFAULT_ARCH=""
 if [ -n "$PLATFORM" ]; then
@@ -143,6 +190,10 @@ if [ "$ASSUME_YES" -eq 0 ]; then
         info "No existing deploy-agent systemd installation detected. A fresh installation will be performed."
     fi
 
+    [ -z "$PORT" ] || info "Requested port: ${PORT}"
+    [ -z "$DEPLOY_APP_DIR" ] || info "Requested compose directory: ${DEPLOY_APP_DIR}"
+    [ -z "$INSTALL_DIR" ] || info "Requested binary directory: ${INSTALL_DIR}"
+
     while :; do
         printf 'Platform [amd64/arm64] (default: %s): ' "$DEFAULT_ARCH" > /dev/tty
         IFS= read -r answer < /dev/tty || die "Input aborted."
@@ -190,6 +241,9 @@ else
     if [ "$EXISTING" -eq 1 ]; then
         info "Existing deploy-agent systemd installation detected. It will be updated and ${ENV_FILE} will be preserved."
     fi
+    [ -z "$PORT" ] || info "Requested port: ${PORT}"
+    [ -z "$DEPLOY_APP_DIR" ] || info "Requested compose directory: ${DEPLOY_APP_DIR}"
+    [ -z "$INSTALL_DIR" ] || info "Requested binary directory: ${INSTALL_DIR}"
 fi
 
 if [ "$VERSION" != "latest" ]; then
@@ -250,7 +304,8 @@ if [ "$EXISTING" -eq 1 ]; then
 else
     info "Installing systemd service..."
 fi
-sh "$TMP_DIR/extract/scripts/install-systemd.sh" --bin "$TMP_DIR/extract/deploy-agent" < /dev/null
+PORT="$PORT" DEPLOY_APP_DIR="$DEPLOY_APP_DIR" INSTALL_DIR="$INSTALL_DIR" \
+    sh "$TMP_DIR/extract/scripts/install-systemd.sh" --bin "$TMP_DIR/extract/deploy-agent" < /dev/null
 
 print_summary() {
     if [ "$EXISTING" -eq 1 ]; then
