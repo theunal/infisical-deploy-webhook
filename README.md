@@ -111,24 +111,29 @@ docker build -t infisical-deploy-webhook:local .
 
 ### GitHub üzerinden tek komutla kurulum
 
-Script mimariyi otomatik seçer (`x86_64` → `amd64`, `aarch64` → `arm64`), en son release paketini ve `SHA256SUMS` dosyasını GitHub'dan indirir, SHA-256 doğrulamasını yapar ve systemd servisini kurar:
+Script GitHub'daki en son release'i (`latest`) ve `SHA256SUMS` dosyasını otomatik bulur, SHA-256 doğrulamasını yapar ve systemd servisini kurar. Platformu en üstte bir ortam değişkeniyle belirtmeniz yeterlidir:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh | sudo sh
+PLATFORM=arm64 # amd64 veya arm64; boş bırakırsanız otomatik algılanır
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh | sudo PLATFORM="$PLATFORM" sh
 ```
+
+`PLATFORM=arm64` örneğinde `deploy-agent-linux-arm64.tar.gz` indirilir. Sürüm etiketi belirtmenize gerek yoktur; GitHub'daki en son release otomatik seçilir. `PLATFORM` boşsa mimari `uname -m` ile algılanır. `x86_64`/`aarch64` değerleri de kabul edilir.
 
 Belirli bir sürümü kurmak için:
 
 ```bash
+PLATFORM=arm64
 curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
-  | sudo sh -s -- --version v0.1.0
+  | sudo PLATFORM="$PLATFORM" sh -s -- --version v0.1.0
 ```
 
 Script varsayılan olarak kurulumdan sonra `deploy-agent.service` servisini etkinleştirip başlatır. `DEPLOY_APP_DIR` (varsayılan `/opt/app`) mevcut değilse veya daha önce socket activation etkinleştirilmişse doğrudan servisi başlatmaz, mevcut kipi korur ve bilgi verir. Sadece dosyaları kurmak için `--no-start` ekleyin:
 
 ```bash
+PLATFORM=arm64
 curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
-  | sudo sh -s -- --no-start
+  | sudo PLATFORM="$PLATFORM" sh -s -- --no-start
 ```
 
 Notlar:
@@ -139,17 +144,20 @@ Notlar:
 
 ### Release paketini elle kurma
 
+`latest` yolu GitHub'daki en son sürümü otomatik seçer; yalnızca platformu belirtmeniz yeterlidir:
+
 ```bash
-ARCH=amd64 # arm64 icin degistirin
-VERSION=v0.1.0 # kurmak istediginiz release etiketi
-curl -fLO "https://github.com/theunal/infisical-deploy-webhook/releases/download/${VERSION}/deploy-agent-linux-${ARCH}.tar.gz"
-curl -fLO "https://github.com/theunal/infisical-deploy-webhook/releases/download/${VERSION}/SHA256SUMS"
-grep "  deploy-agent-linux-${ARCH}.tar.gz\$" SHA256SUMS | sha256sum -c -
-mkdir -p deploy-agent-linux-${ARCH}
-tar -xzf deploy-agent-linux-${ARCH}.tar.gz -C deploy-agent-linux-${ARCH}
-cd deploy-agent-linux-${ARCH}
+PLATFORM=arm64 # amd64 veya arm64
+curl -fLO "https://github.com/theunal/infisical-deploy-webhook/releases/latest/download/deploy-agent-linux-${PLATFORM}.tar.gz"
+curl -fLO "https://github.com/theunal/infisical-deploy-webhook/releases/latest/download/SHA256SUMS"
+grep "  deploy-agent-linux-${PLATFORM}.tar.gz\$" SHA256SUMS | sha256sum -c -
+mkdir -p deploy-agent-linux-${PLATFORM}
+tar -xzf deploy-agent-linux-${PLATFORM}.tar.gz -C deploy-agent-linux-${PLATFORM}
+cd deploy-agent-linux-${PLATFORM}
 sudo ./scripts/install-systemd.sh
 ```
+
+Belirli bir sürümü elle kurmak için URL'lerdeki `latest/download` kısmı yerine `download/vX.Y.Z` kullanın (örnek: `download/v0.1.0`).
 
 Kaynaktan kurulum için Linux üzerinde `cargo build --release` sonrasında:
 

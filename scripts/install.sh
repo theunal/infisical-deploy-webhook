@@ -6,17 +6,22 @@ REPO="theunal/infisical-deploy-webhook"
 VERSION="latest"
 START_SERVICE=1
 ENV_FILE="/etc/deploy-agent/agent.env"
+PLATFORM="${PLATFORM:-}"
 
 usage() {
     cat <<EOF
 Kullanim:
   curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo sh
-  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo sh -s -- --version v0.1.0
+  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo PLATFORM=arm64 sh
 
 Secenekler:
-  --version TAG   Kurulacak release etiketi (varsayilan: latest). v0.1.0 veya 0.1.0.
-  --no-start      Servisi etkinlestirip baslatmadan yalnizca kur.
-  -h, --help      Bu yardimi gosterir.
+  --platform MIMARI   Mimariyi zorla secer: amd64 veya arm64 (varsayilan: otomatik).
+  --version TAG       Kurulacak release etiketi (varsayilan: GitHub'daki latest).
+  --no-start          Servisi etkinlestirip baslatmadan yalnizca kur.
+  -h, --help          Bu yardimi gosterir.
+
+Ortam degiskenleri:
+  PLATFORM=amd64|arm64  Mimariyi zorla secer; bos birakilirsa uname -m kullanilir.
 
 Desteklenen mimariler: linux/amd64 (x86_64), linux/arm64 (aarch64).
 Kurulum sonrasi ayarlar ${ENV_FILE} dosyasindan yonetilir.
@@ -34,6 +39,15 @@ info() {
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --platform)
+            [ "$#" -ge 2 ] || die "--platform icin bir deger gerekli"
+            PLATFORM=$2
+            shift 2
+            ;;
+        --platform=*)
+            PLATFORM=${1#*=}
+            shift
+            ;;
         --version)
             [ "$#" -ge 2 ] || die "--version icin bir deger gerekli"
             VERSION=$2
@@ -65,7 +79,22 @@ for cmd in uname tar sha256sum mktemp awk grep sed tail tr; do
 done
 
 [ "$(uname -s)" = "Linux" ] || die "Bu script yalnizca Linux'ta desteklenir"
-machine=$(uname -m)
+platform_lower=$(printf '%s' "$PLATFORM" | tr '[:upper:]' '[:lower:]')
+case "$platform_lower" in
+    "")
+        machine=$(uname -m)
+        ;;
+    amd64 | x86_64)
+        machine="x86_64"
+        ;;
+    arm64 | aarch64)
+        machine="aarch64"
+        ;;
+    *)
+        die "Gecersiz PLATFORM: $PLATFORM (desteklenen: amd64, arm64)"
+        ;;
+esac
+
 case "$machine" in
     x86_64 | amd64)
         ARCH="amd64"
