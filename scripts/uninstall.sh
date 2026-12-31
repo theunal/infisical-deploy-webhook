@@ -1,0 +1,204 @@
+#!/bin/sh
+# Remove a systemd installation of deploy-agent. Run as root.
+set -eu
+
+REPO="theunal/infisical-deploy-webhook"
+SYSTEMD_DIR="/etc/systemd/system"
+SERVICE_FILE="$SYSTEMD_DIR/deploy-agent.service"
+SOCKET_FILE="$SYSTEMD_DIR/deploy-agent.socket"
+ENV_DIR="/etc/deploy-agent"
+STATE_DIR="/var/lib/deploy-agent"
+SERVICE_USER="deploy-agent"
+ASSUME_YES=0
+KEEP_CONFIG=0
+INSTALL_DIR="${INSTALL_DIR:-}"
+
+usage() {
+    cat <<EOF
+Usage:
+  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/uninstall.sh | sudo sh
+  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/uninstall.sh | sudo sh -s -- --yes
+  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/uninstall.sh | sudo sh -s -- --keep-config --yes
+
+Stops and disables deploy-agent, then removes its systemd units, binary,
+configuration directory (${ENV_DIR}), service user/group and state directory
+(${STATE_DIR}). The Compose project under DEPLOY_APP_DIR is never removed.
+
+Options:
+  -y, --yes        Remove without asking for confirmation.
+  --keep-config    Keep ${ENV_DIR} (agent.env and webhook secret).
+  -h, --help       Show this help.
+
+Environment variables:
+  INSTALL_DIR=DIR  Directory containing the deploy-agent binary. Used only if
+                   the existing systemd unit cannot be read. Default:
+                   /usr/local/bin.
+EOF
+}
+
+die() {
+    printf 'Error: %s\n' "$*" >&2
+    exit 1
+}
+
+info() {
+    printf '%s\n' "$*"
+}
+
+validate_abs_path() {
+    name=$1
+    value=$2
+    case "$value" in
+        /*) ;;
+        *) die "$name must be an absolute path: $value" ;;
+    esac
+    case "$value" in
+        *'
+'*) die "$name must not contain newlines" ;;
+    esac
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -y | --yes)
+            ASSUME_YES=1
+            shift
+            ;;
+        --keep-config)
+            KEEP_CONFIG=1
+            shift
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            usage >&2
+            die "Unknown option: $1"
+            ;;
+    esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "This script must be run as root: sudo sh"
+
+for cmd in systemctl rm sed dirname; do
+    command -v "$cmd" >/dev/null 2>&1 || die "Required command not found: $cmd"
+done
+
+if [ -n "$INSTALL_DIR" ]; then
+    validate_abs_path "INSTALL_DIR" "$INSTALL_DIR"
+fi
+
+# Locate the installed binary from the unit before removing the unit.
+if [ -z "$INSTALL_DIR" ]; then
+    installed_exec=""
+    if [ -f "$SERVICE_FILE" ]; then
+        installed_exec=$(sed -n 's/^ExecStart=//p' "$SERVICE_FILE" | tail -n 1 | tr -d '"')
+    fi
+    if [ -n "$installed_exec" ]; then
+        INSTALL_DIR=$(dirname -- "$installed_exec")
+        case "$INSTALL_DIR" in
+            /*) ;;
+            *) INSTALL_DIR="/usr/local/bin" ;;
+        esac
+    else
+        INSTALL_DIR="/usr/local/bin"
+    fi
+fi
+BINARY="$INSTALL_DIR/deploy-agent"
+
+FOUND=0
+if [ -f "$SERVICE_FILE" ] || [ -f "$SOCKET_FILE" ] || [ -d "$ENV_DIR" ] || [ -e "$BINARY" ] || [ -d "$STATE_DIR" ]; then
+    FOUND=1
+fi
+
+if [ "$FOUND" -eq 0 ]; then
+    info "No deploy-agent systemd installation found."
+    exit 0
+fi
+
+HAS_TTY=0
+if ( : < /dev/tty > /dev/tty ) 2>/dev/null; then
+    HAS_TTY=1
+fi
+
+info "The following deploy-agent components will be removed:"
+info "  - systemd units: ${SERVICE_FILE}, ${SOCKET_FILE} (including drop-ins)"
+info "  - binary: ${BINARY}"
+if [ "$KEEP_CONFIG" -eq 1 ]; then
+    info "  - configuration: ${ENV_DIR} (kept because of --keep-config)"
+else
+    info "  - configuration: ${ENV_DIR}"
+fi
+info "  - service user/group: ${SERVICE_USER}"
+info "  - state directory: ${STATE_DIR}"
+info "The Compose project directory (DEPLOY_APP_DIR) and journal logs will be kept."
+
+if [ "$ASSUME_YES" -eq 0 ]; then
+    if [ "$HAS_TTY" -eq 0 ]; then
+        die "No interactive terminal available. Re-run with --yes to remove without confirmation."
+    fi
+    while :; do
+        printf 'Remove deploy-agent from this system? [y/N]: ' > /dev/tty
+        IFS= read -r answer < /dev/tty || die "Input aborted."
+        case "$answer" in
+            "" | n | N | no | NO | No)
+                info "Removal cancelled."
+                exit 0
+                ;;
+            y | Y | yes | YES | Yes)
+                break
+                ;;
+            *)
+                info "Please answer yes (y) or no (n)."
+                ;;
+        esac
+    done
+fi
+
+info "Stopping and disabling services..."
+systemctl disable --now deploy-agent.socket >/dev/null 2>&1 || true
+systemctl disable --now deploy-agent.service >/dev/null 2>&1 || true
+systemctl stop deploy-agent.socket >/dev/null 2>&1 || true
+systemctl stop deploy-agent.service >/dev/null 2>&1 || true
+
+info "Removing systemd units..."
+rm -f "$SERVICE_FILE" "$SOCKET_FILE"
+rm -rf "$SYSTEMD_DIR/deploy-agent.service.d" "$SYSTEMD_DIR/deploy-agent.socket.d"
+rm -f "$SYSTEMD_DIR/multi-user.target.wants/deploy-agent.service" \
+    "$SYSTEMD_DIR/sockets.target.wants/deploy-agent.socket"
+
+systemctl daemon-reload >/dev/null 2>&1 || true
+systemctl reset-failed deploy-agent.service deploy-agent.socket >/dev/null 2>&1 || true
+
+info "Removing binary..."
+rm -f "$BINARY" "$INSTALL_DIR/.deploy-agent.new"
+if [ "$INSTALL_DIR" != "/usr/local/bin" ] && [ "$INSTALL_DIR" != "/usr/bin" ] && [ "$INSTALL_DIR" != "/bin" ]; then
+    rmdir "$INSTALL_DIR" 2>/dev/null || true
+fi
+
+if [ "$KEEP_CONFIG" -eq 1 ]; then
+    info "Keeping configuration: ${ENV_DIR}"
+else
+    info "Removing configuration: ${ENV_DIR}"
+    rm -rf "$ENV_DIR"
+fi
+
+if id -u "$SERVICE_USER" >/dev/null 2>&1; then
+    info "Removing service user: ${SERVICE_USER}"
+    if command -v userdel >/dev/null 2>&1; then
+        userdel "$SERVICE_USER" >/dev/null 2>&1 || true
+    fi
+fi
+if getent group "$SERVICE_USER" >/dev/null 2>&1; then
+    if command -v groupdel >/dev/null 2>&1; then
+        groupdel "$SERVICE_USER" >/dev/null 2>&1 || true
+    fi
+fi
+rm -rf "$STATE_DIR"
+
+info "Removal complete."
+if [ "$KEEP_CONFIG" -eq 1 ]; then
+    info "Configuration was kept at ${ENV_DIR}."
+fi
+info "The Compose project (DEPLOY_APP_DIR) and journal logs were not removed."

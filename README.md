@@ -283,6 +283,36 @@ Socket modunda düşük port kullanmayın; ters proxy tercih edin.
 - Infisical CLI'ın oturum/önbellek dosyaları için `HOME=/var/lib/deploy-agent` kullanılır. Private registry kimlik bilgileri kullanılacaksa Docker config dosyası `/var/lib/deploy-agent/.docker/config.json` altına konabilir.
 - Docker socket erişimi `docker` grubu üzerinden verilir; bu da host üzerinde root yetkisine eşdeğerdir.
 
+### Kaldırma
+
+systemd kurulumunu tek satırla kaldırabilirsiniz:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/uninstall.sh | sudo sh
+```
+
+Script şunları yapar:
+
+- `deploy-agent.socket` ve `deploy-agent.service` servislerini durdurur ve devre dışı bırakır.
+- Unit dosyalarını, drop-in'lerini ve sembolik bağlantıları siler, `systemctl daemon-reload` çalıştırır.
+- Binary'yi (`INSTALL_DIR` veya mevcut unit'teki `ExecStart` dizini; varsayılan `/usr/local/bin/deploy-agent`) siler.
+- `/etc/deploy-agent` ayar dizinini, `deploy-agent` servis kullanıcısını/grubunu ve `/var/lib/deploy-agent` durum dizinini siler.
+- `DEPLOY_APP_DIR` altındaki Compose projesine ve journal loglarına dokunmaz.
+
+Etkileşimli olarak kaldırma onayı sorar (`Remove deploy-agent from this system? [y/N]:`). Etkileşimsiz kullanım için `--yes` ekleyin. Ayarları ve webhook secret'ını korumak için `--keep-config` kullanın:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/uninstall.sh | sudo sh -s -- --yes
+
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/uninstall.sh | sudo sh -s -- --keep-config --yes
+```
+
+Elle kaldırma için scripti indirip çalıştırabilirsiniz:
+
+```bash
+sudo ./scripts/uninstall.sh --yes
+```
+
 ## Webhook Kullanımı
 
 ```bash
@@ -356,5 +386,6 @@ compose.yaml                      GHCR imajıyla çalıştırma
 deploy/systemd/                   Service, socket ve env örnekleri
 scripts/install-systemd.sh        systemd kurulum scripti
 scripts/install.sh                GitHub Release'ten uzaktan kurulum scripti
+scripts/uninstall.sh              systemd kurulumunu kaldırma scripti
 .github/workflows/                CI ve release akışları
 ```
