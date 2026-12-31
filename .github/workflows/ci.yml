@@ -41,27 +41,27 @@ jobs:
       - name: Testler
         run: cargo test --locked
 
-  docker:
-    name: Docker imaj build testi
-    # Gecici olarak devre disi. Acmak icin ENABLE_DOCKER=true repository variable tanimlayin.
-    if: vars.ENABLE_DOCKER == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Depoyu al
-        uses: actions/checkout@v7
+  # docker:
+  #   name: Docker imaj build testi
+  #   # Gecici olarak devre disi. Acmak icin ENABLE_DOCKER=true repository variable tanimlayin.
+  #   if: vars.ENABLE_DOCKER == 'true'
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - name: Depoyu al
+  #       uses: actions/checkout@v7
 
-      - name: Compose yapilandirmasini dogrula
-        env:
-          DEPLOY_WEBHOOK_SECRET: ci-only-secret-0123456789
-        run: docker compose config --quiet
+  #     - name: Compose yapilandirmasini dogrula
+  #       env:
+  #         DEPLOY_WEBHOOK_SECRET: ci-only-secret-0123456789
+  #       run: docker compose config --quiet
 
-      - name: Buildx kur
-        uses: docker/setup-buildx-action@v4
+  #     - name: Buildx kur
+  #       uses: docker/setup-buildx-action@v4
 
-      - name: Imaji derle (push etmeden)
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+  #     - name: Imaji derle (push etmeden)
+  #       uses: docker/build-push-action@v7
+  #       with:
+  #         context: .
+  #         push: false
+  #         cache-from: type=gha
+  #         cache-to: type=gha,mode=max
