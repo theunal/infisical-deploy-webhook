@@ -1,5 +1,5 @@
 #!/bin/sh
-# deploy-agent'i systemd servisi olarak kurar. Root olarak calistirin.
+# Install or update deploy-agent as a systemd service. Run as root.
 set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -12,20 +12,20 @@ BIN=""
 
 usage() {
     cat <<'EOF'
-Kullanim: sudo ./scripts/install-systemd.sh [--bin /yol/deploy-agent]
+Usage: sudo ./scripts/install-systemd.sh [--bin /path/to/deploy-agent]
 
-Secenekler:
-  --bin YOL   Kurulacak deploy-agent binary'si.
-              Varsayilan: ./deploy-agent veya ./target/release/deploy-agent
-  -h, --help  Bu yardimi gosterir.
+Options:
+  --bin PATH   deploy-agent binary to install.
+               Default: ./deploy-agent or ./target/release/deploy-agent
+  -h, --help   Show this help.
 
-Gereksinimler: systemd, Docker Engine + compose eklentisi, Infisical CLI.
-Kurulum sonrasi /etc/deploy-agent/agent.env dosyasini duzenleyin.
+Requirements: systemd, Docker Engine + compose plugin, Infisical CLI.
+After installation, edit /etc/deploy-agent/agent.env.
 EOF
 }
 
 die() {
-    printf 'Hata: %s\n' "$*" >&2
+    printf 'Error: %s\n' "$*" >&2
     exit 1
 }
 
@@ -36,7 +36,7 @@ random_hex() {
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --bin)
-            [ "$#" -ge 2 ] || die "--bin icin bir yol gerekli"
+            [ "$#" -ge 2 ] || die "--bin requires a path"
             BIN=$2
             shift 2
             ;;
@@ -50,18 +50,18 @@ while [ "$#" -gt 0 ]; do
             ;;
         *)
             usage >&2
-            die "Bilinmeyen secenek: $1"
+            die "Unknown option: $1"
             ;;
     esac
 done
 
-[ "$(id -u)" -eq 0 ] || die "Bu script root olarak calistirilmali: sudo $0"
+[ "$(id -u)" -eq 0 ] || die "This script must be run as root: sudo $0"
 
 for file in \
     "$SYSTEMD_DIR/deploy-agent.service" \
     "$SYSTEMD_DIR/deploy-agent.socket" \
     "$ENV_EXAMPLE"; do
-    [ -f "$file" ] || die "Gerekli dosya bulunamadi: $file"
+    [ -f "$file" ] || die "Required file not found: $file"
 done
 
 if [ -z "$BIN" ]; then
@@ -72,18 +72,18 @@ if [ -z "$BIN" ]; then
         fi
     done
 fi
-[ -n "$BIN" ] || die "deploy-agent binary'si bulunamadi; --bin YOL kullanin"
-[ -f "$BIN" ] || die "Binary bulunamadi: $BIN"
+[ -n "$BIN" ] || die "deploy-agent binary not found; use --bin PATH"
+[ -f "$BIN" ] || die "Binary not found: $BIN"
 
 for cmd in systemctl useradd groupadd usermod getent install od; do
-    command -v "$cmd" >/dev/null 2>&1 || die "Gerekli komut bulunamadi: $cmd"
+    command -v "$cmd" >/dev/null 2>&1 || die "Required command not found: $cmd"
 done
-command -v docker >/dev/null 2>&1 || die "docker bulunamadi. Once Docker Engine kurun"
-docker compose version >/dev/null 2>&1 || die "docker compose eklentisi bulunamadi"
-command -v infisical >/dev/null 2>&1 || die "infisical CLI bulunamadi (https://infisical.com/docs/cli/overview)"
-getent group docker >/dev/null 2>&1 || die "docker grubu bulunamadi. Docker Engine kurulumunu kontrol edin"
+command -v docker >/dev/null 2>&1 || die "docker not found. Install Docker Engine first"
+docker compose version >/dev/null 2>&1 || die "docker compose plugin not found"
+command -v infisical >/dev/null 2>&1 || die "infisical CLI not found (https://infisical.com/docs/cli/overview)"
+getent group docker >/dev/null 2>&1 || die "docker group not found. Check your Docker Engine installation"
 
-# Servis kullanicisi ve grup.
+# Service user and group.
 if ! getent group deploy-agent >/dev/null 2>&1; then
     groupadd --system deploy-agent
 fi
@@ -96,15 +96,15 @@ if ! id -nG deploy-agent | tr ' ' '\n' | grep -qx docker; then
 fi
 install -d -m 0750 -o deploy-agent -g deploy-agent /var/lib/deploy-agent
 
-# Binary'yi atomik olarak yenile.
+# Replace the binary atomically.
 install -m 0755 -o root -g root "$BIN" /usr/local/bin/deploy-agent.new
 mv -f /usr/local/bin/deploy-agent.new /usr/local/bin/deploy-agent
 
-# systemd unit dosyalari. Socket unit'i kurulur ama otomatik etkinlestirilmez.
+# systemd unit files. The socket unit is installed but not enabled automatically.
 install -m 0644 -o root -g root "$SYSTEMD_DIR/deploy-agent.service" /etc/systemd/system/deploy-agent.service
 install -m 0644 -o root -g root "$SYSTEMD_DIR/deploy-agent.socket" /etc/systemd/system/deploy-agent.socket
 
-# Ornek ve ilk kurulum ayar dosyasi. Mevcut agent.env asla ezilmez.
+# Example and initial configuration file. Never overwrite an existing agent.env.
 install -d -m 0750 -o root -g root "$ENV_DIR"
 install -m 0640 -o root -g root "$ENV_EXAMPLE" "$ENV_DIR/agent.env.example"
 
@@ -115,21 +115,21 @@ if [ ! -f "$ENV_FILE" ]; then
     chmod 0600 "$tmp_file"
     chown root:root "$tmp_file"
     mv "$tmp_file" "$ENV_FILE"
-    printf 'Olusturuldu: %s (rastgele secret ile)\n' "$ENV_FILE"
+    printf 'Created: %s (with a random secret)\n' "$ENV_FILE"
 else
-    printf 'Mevcut ayar dosyasi korundu: %s\n' "$ENV_FILE"
+    printf 'Existing configuration preserved: %s\n' "$ENV_FILE"
 fi
 
 systemctl daemon-reload
 
-printf '\nKurulum tamamlandi.\n'
-printf '1) Ayarlari duzenleyin: %s\n' "$ENV_FILE"
-printf '   Secret degeri: sudo grep ^DEPLOY_WEBHOOK_SECRET %s\n' "$ENV_FILE"
-printf '   DEPLOY_APP_DIR altinda compose.yaml (veya docker-compose.yml) bulundurun.\n'
-printf '2) Dogrudan mod icin:\n'
+printf '\nInstallation complete.\n'
+printf '1) Edit settings: %s\n' "$ENV_FILE"
+printf '   Show the secret: sudo grep ^DEPLOY_WEBHOOK_SECRET= %s\n' "$ENV_FILE"
+printf '   Place compose.yaml (or docker-compose.yml) under DEPLOY_APP_DIR.\n'
+printf '2) For direct mode:\n'
 printf '   sudo systemctl enable --now deploy-agent.service\n'
 printf '   sudo journalctl -u deploy-agent -f\n'
-printf '3) Opsiyonel socket activation icin (dogrudan mod yerine):\n'
-printf '   %s icinde IDLE_EXIT_SECS=60 yapin, portu deploy-agent.socket icinde ayarlayin.\n' "$ENV_FILE"
+printf '3) For optional socket activation (instead of direct mode):\n'
+printf '   Set IDLE_EXIT_SECS=60 in %s and adjust the port in deploy-agent.socket.\n' "$ENV_FILE"
 printf '   sudo systemctl disable --now deploy-agent.service\n'
 printf '   sudo systemctl enable --now deploy-agent.socket\n'

@@ -1,35 +1,40 @@
 #!/bin/sh
-# GitHub Release uzerinden deploy-agent'i indirip systemd servisi olarak kurar.
+# Install or update deploy-agent from GitHub Releases as a systemd service.
 set -eu
 
 REPO="theunal/infisical-deploy-webhook"
 VERSION="latest"
 START_SERVICE=1
+ASSUME_YES=0
 ENV_FILE="/etc/deploy-agent/agent.env"
 PLATFORM="${PLATFORM:-}"
 
 usage() {
     cat <<EOF
-Kullanim:
+Usage:
   curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo sh
-  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo PLATFORM=arm64 sh
+  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo sh -s -- --yes
+  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo sh -s -- --platform arm64 --yes
 
-Secenekler:
-  --platform MIMARI   Mimariyi zorla secer: amd64 veya arm64 (varsayilan: otomatik).
-  --version TAG       Kurulacak release etiketi (varsayilan: GitHub'daki latest).
-  --no-start          Servisi etkinlestirip baslatmadan yalnizca kur.
-  -h, --help          Bu yardimi gosterir.
+The script detects the platform automatically, asks for confirmation, and can
+update an existing systemd installation while preserving ${ENV_FILE}.
 
-Ortam degiskenleri:
-  PLATFORM=amd64|arm64  Mimariyi zorla secer; bos birakilirsa uname -m kullanilir.
+Options:
+  --platform ARCH   Force platform: amd64 or arm64 (default: auto-detect).
+  --version TAG     Release tag to install (default: latest from GitHub).
+  -y, --yes         Accept defaults without asking (non-interactive).
+  --no-start        Install files only; do not enable or start the service.
+  -h, --help        Show this help.
 
-Desteklenen mimariler: linux/amd64 (x86_64), linux/arm64 (aarch64).
-Kurulum sonrasi ayarlar ${ENV_FILE} dosyasindan yonetilir.
+Environment variables:
+  PLATFORM=amd64|arm64   Same as --platform.
+
+Supported platforms: linux/amd64 (x86_64), linux/arm64 (aarch64).
 EOF
 }
 
 die() {
-    printf 'Hata: %s\n' "$*" >&2
+    printf 'Error: %s\n' "$*" >&2
     exit 1
 }
 
@@ -40,7 +45,7 @@ info() {
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --platform)
-            [ "$#" -ge 2 ] || die "--platform icin bir deger gerekli"
+            [ "$#" -ge 2 ] || die "--platform requires a value (amd64 or arm64)"
             PLATFORM=$2
             shift 2
             ;;
@@ -49,12 +54,16 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --version)
-            [ "$#" -ge 2 ] || die "--version icin bir deger gerekli"
+            [ "$#" -ge 2 ] || die "--version requires a value (for example v0.1.0)"
             VERSION=$2
             shift 2
             ;;
         --version=*)
             VERSION=${1#*=}
+            shift
+            ;;
+        -y | --yes)
+            ASSUME_YES=1
             shift
             ;;
         --no-start)
@@ -67,45 +76,121 @@ while [ "$#" -gt 0 ]; do
             ;;
         *)
             usage >&2
-            die "Bilinmeyen secenek: $1"
+            die "Unknown option: $1"
             ;;
     esac
 done
 
-[ "$(id -u)" -eq 0 ] || die "Bu script root olarak calistirilmali: sudo sh"
+[ "$(id -u)" -eq 0 ] || die "This script must be run as root: sudo sh"
 
 for cmd in uname tar sha256sum mktemp awk grep sed tail tr; do
-    command -v "$cmd" >/dev/null 2>&1 || die "Gerekli komut bulunamadi: $cmd"
+    command -v "$cmd" >/dev/null 2>&1 || die "Required command not found: $cmd"
 done
 
-[ "$(uname -s)" = "Linux" ] || die "Bu script yalnizca Linux'ta desteklenir"
-platform_lower=$(printf '%s' "$PLATFORM" | tr '[:upper:]' '[:lower:]')
-case "$platform_lower" in
-    "")
-        machine=$(uname -m)
-        ;;
-    amd64 | x86_64)
-        machine="x86_64"
-        ;;
-    arm64 | aarch64)
-        machine="aarch64"
-        ;;
-    *)
-        die "Gecersiz PLATFORM: $PLATFORM (desteklenen: amd64, arm64)"
-        ;;
-esac
+[ "$(uname -s)" = "Linux" ] || die "This script only supports Linux"
 
-case "$machine" in
-    x86_64 | amd64)
-        ARCH="amd64"
-        ;;
-    aarch64 | arm64)
-        ARCH="arm64"
-        ;;
-    *)
-        die "Desteklenmeyen mimari: $machine (desteklenen: x86_64/amd64, aarch64/arm64)"
-        ;;
-esac
+DEFAULT_ARCH=""
+if [ -n "$PLATFORM" ]; then
+    platform_lower=$(printf '%s' "$PLATFORM" | tr '[:upper:]' '[:lower:]')
+    case "$platform_lower" in
+        amd64 | x86_64)
+            DEFAULT_ARCH="amd64"
+            ;;
+        arm64 | aarch64)
+            DEFAULT_ARCH="arm64"
+            ;;
+        *)
+            die "Invalid PLATFORM value: $PLATFORM. Allowed values: amd64, arm64."
+            ;;
+    esac
+fi
+
+if [ -z "$DEFAULT_ARCH" ]; then
+    machine=$(uname -m)
+    case "$machine" in
+        x86_64 | amd64)
+            DEFAULT_ARCH="amd64"
+            ;;
+        aarch64 | arm64)
+            DEFAULT_ARCH="arm64"
+            ;;
+        *)
+            die "Unsupported architecture: $machine. Supported values: amd64, arm64."
+            ;;
+    esac
+fi
+
+EXISTING=0
+if [ -f /etc/systemd/system/deploy-agent.service ] || [ -f "$ENV_FILE" ] || [ -x /usr/local/bin/deploy-agent ]; then
+    EXISTING=1
+fi
+
+HAS_TTY=0
+if ( : < /dev/tty > /dev/tty ) 2>/dev/null; then
+    HAS_TTY=1
+fi
+
+ARCH=$DEFAULT_ARCH
+
+if [ "$ASSUME_YES" -eq 0 ]; then
+    if [ "$HAS_TTY" -eq 0 ]; then
+        die "No interactive terminal available. Re-run with --yes to accept defaults, or pass --platform amd64|arm64 and --yes."
+    fi
+
+    if [ "$EXISTING" -eq 1 ]; then
+        info "Existing deploy-agent systemd installation detected. It will be updated and ${ENV_FILE} will be preserved."
+    else
+        info "No existing deploy-agent systemd installation detected. A fresh installation will be performed."
+    fi
+
+    while :; do
+        printf 'Platform [amd64/arm64] (default: %s): ' "$DEFAULT_ARCH" > /dev/tty
+        IFS= read -r answer < /dev/tty || die "Input aborted."
+        if [ -z "$answer" ]; then
+            ARCH=$DEFAULT_ARCH
+            break
+        fi
+        case "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" in
+            amd64 | x86_64)
+                ARCH="amd64"
+                break
+                ;;
+            arm64 | aarch64)
+                ARCH="arm64"
+                break
+                ;;
+            *)
+                printf "Invalid platform '%s'. Allowed values: amd64, arm64.\n" "$answer" > /dev/tty
+                ;;
+        esac
+    done
+
+    while :; do
+        if [ "$EXISTING" -eq 1 ]; then
+            printf 'Update existing deploy-agent (%s) for linux/%s? [Y/n]: ' "$VERSION" "$ARCH" > /dev/tty
+        else
+            printf 'Install deploy-agent (%s) for linux/%s? [Y/n]: ' "$VERSION" "$ARCH" > /dev/tty
+        fi
+        IFS= read -r answer < /dev/tty || die "Input aborted."
+        case "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" in
+            "" | y | yes)
+                break
+                ;;
+            n | no)
+                info "Installation cancelled."
+                exit 0
+                ;;
+            *)
+                printf 'Please answer yes (y) or no (n).\n' > /dev/tty
+                ;;
+        esac
+    done
+else
+    info "Non-interactive mode (--yes): using platform linux/${ARCH}."
+    if [ "$EXISTING" -eq 1 ]; then
+        info "Existing deploy-agent systemd installation detected. It will be updated and ${ENV_FILE} will be preserved."
+    fi
+fi
 
 if [ "$VERSION" != "latest" ]; then
     case "$VERSION" in
@@ -113,7 +198,7 @@ if [ "$VERSION" != "latest" ]; then
         *) VERSION="v$VERSION" ;;
     esac
     case "$VERSION" in
-        *[!A-Za-z0-9._-]*) die "Gecersiz surum etiketi: $VERSION" ;;
+        *[!A-Za-z0-9._-]*) die "Invalid version tag: $VERSION" ;;
     esac
 fi
 
@@ -132,10 +217,10 @@ elif command -v wget >/dev/null 2>&1; then
         wget -q -T 15 -t 3 -O "$2" "$1"
     }
 else
-    die "curl veya wget bulunamadi"
+    die "curl or wget is required"
 fi
 
-TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/deploy-agent-install.XXXXXX") || die "Gecici dizin olusturulamadi"
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/deploy-agent-install.XXXXXX") || die "Could not create a temporary directory"
 cleanup() {
     rm -rf "$TMP_DIR"
 }
@@ -144,55 +229,73 @@ trap 'exit 1' HUP INT TERM
 
 ASSET="deploy-agent-linux-${ARCH}.tar.gz"
 
-info "Indiriliyor: ${BASE_URL}/${ASSET}"
-download "${BASE_URL}/${ASSET}" "$TMP_DIR/$ASSET" || die "Paket indirilemedi: ${BASE_URL}/${ASSET}"
-info "Indiriliyor: ${BASE_URL}/SHA256SUMS"
-download "${BASE_URL}/SHA256SUMS" "$TMP_DIR/SHA256SUMS" || die "SHA256SUMS indirilemedi: ${BASE_URL}/SHA256SUMS"
+info "Downloading: ${BASE_URL}/${ASSET}"
+download "${BASE_URL}/${ASSET}" "$TMP_DIR/$ASSET" || die "Could not download package: ${BASE_URL}/${ASSET}"
+info "Downloading: ${BASE_URL}/SHA256SUMS"
+download "${BASE_URL}/SHA256SUMS" "$TMP_DIR/SHA256SUMS" || die "Could not download SHA256SUMS: ${BASE_URL}/SHA256SUMS"
 
 expected=$(awk -v asset="$ASSET" '$2 == asset { print tolower($1); exit }' "$TMP_DIR/SHA256SUMS")
-[ -n "$expected" ] || die "SHA256SUMS icinde ${ASSET} bulunamadi"
+[ -n "$expected" ] || die "${ASSET} not found in SHA256SUMS"
 actual=$(sha256sum "$TMP_DIR/$ASSET" | awk '{ print tolower($1) }')
-[ "$expected" = "$actual" ] || die "SHA-256 dogrulamasi basarisiz: ${ASSET}"
-info "SHA-256 dogrulandi: ${ASSET}"
+[ "$expected" = "$actual" ] || die "SHA-256 verification failed: ${ASSET}"
+info "SHA-256 verified: ${ASSET}"
 
 mkdir -p "$TMP_DIR/extract"
-tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR/extract" || die "Paket acilamadi: ${ASSET}"
-[ -f "$TMP_DIR/extract/scripts/install-systemd.sh" ] || die "Paket icinde install-systemd.sh bulunamadi"
-[ -f "$TMP_DIR/extract/deploy-agent" ] || die "Paket icinde deploy-agent bulunamadi"
+tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR/extract" || die "Could not extract package: ${ASSET}"
+[ -f "$TMP_DIR/extract/scripts/install-systemd.sh" ] || die "install-systemd.sh not found in package"
+[ -f "$TMP_DIR/extract/deploy-agent" ] || die "deploy-agent not found in package"
 
-info "systemd servisi kuruluyor..."
-sh "$TMP_DIR/extract/scripts/install-systemd.sh" --bin "$TMP_DIR/extract/deploy-agent"
+if [ "$EXISTING" -eq 1 ]; then
+    info "Updating systemd service..."
+else
+    info "Installing systemd service..."
+fi
+sh "$TMP_DIR/extract/scripts/install-systemd.sh" --bin "$TMP_DIR/extract/deploy-agent" < /dev/null
+
+print_summary() {
+    if [ "$EXISTING" -eq 1 ]; then
+        info "Update complete."
+    else
+        info "Installation complete."
+    fi
+    info "Webhook secret: sudo grep ^DEPLOY_WEBHOOK_SECRET= ${ENV_FILE}"
+}
 
 if [ "$START_SERVICE" -eq 0 ]; then
-    info "Servis etkinlestirilmedi (--no-start)."
+    info "Service was not enabled or started (--no-start)."
+    print_summary
     exit 0
 fi
 
 if systemctl is-enabled --quiet deploy-agent.socket >/dev/null 2>&1; then
-    info "Socket activation etkin; dogrudan servis baslatilmadi, mevcut kip korunuyor."
-    info "Servis su an calisiyorsa yeni binary icin yeniden baslatiliyor."
-    systemctl try-restart deploy-agent.service >/dev/null 2>&1 || true
+    info "Socket activation is enabled; the existing activation mode is preserved."
+    if systemctl is-active --quiet deploy-agent.service >/dev/null 2>&1; then
+        systemctl try-restart deploy-agent.service >/dev/null 2>&1 || true
+        info "Active deploy-agent.service restarted with the new binary."
+    else
+        info "The new binary will be used on the next socket-activated connection."
+    fi
 else
     app_dir=$(sed -n 's/^[[:space:]]*DEPLOY_APP_DIR=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'")
     if [ -n "$app_dir" ] && [ ! -d "$app_dir" ]; then
-        info "Uyari: DEPLOY_APP_DIR (${app_dir}) bulunamadi; servis etkinlestirilmedi."
-        info "Ayarlari duzenleyin (${ENV_FILE}) ve baslatin: sudo systemctl enable --now deploy-agent.service"
+        info "Warning: DEPLOY_APP_DIR (${app_dir}) was not found; service was not enabled or started."
+        info "Edit ${ENV_FILE} and start it with: sudo systemctl enable --now deploy-agent.service"
         exit 0
     fi
 
     if systemctl enable --quiet deploy-agent.service && systemctl restart deploy-agent.service; then
         sleep 1
         if systemctl is-active --quiet deploy-agent.service; then
-            info "deploy-agent.service etkin ve calisiyor."
-            info "Gunlukler: sudo journalctl -u deploy-agent -f"
+            info "deploy-agent.service is enabled and running."
+            info "Logs: sudo journalctl -u deploy-agent -f"
         else
-            info "Uyari: deploy-agent.service baslatilamadi."
-            info "Kontrol: sudo systemctl status deploy-agent.service && sudo journalctl -u deploy-agent -n 50 --no-pager"
+            info "Warning: deploy-agent.service could not be started."
+            info "Check: sudo systemctl status deploy-agent.service && sudo journalctl -u deploy-agent -n 50 --no-pager"
         fi
     else
-        info "Uyari: deploy-agent.service etkinlestirilemedi veya baslatilamadi."
-        info "Kontrol: sudo systemctl status deploy-agent.service"
+        info "Warning: deploy-agent.service could not be enabled or started."
+        info "Check: sudo systemctl status deploy-agent.service"
     fi
 fi
 
-info "Webhook secret: sudo grep ^DEPLOY_WEBHOOK_SECRET= ${ENV_FILE}"
+print_summary

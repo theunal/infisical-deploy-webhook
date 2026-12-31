@@ -109,38 +109,64 @@ docker build -t infisical-deploy-webhook:local .
 - Infisical CLI (`infisical` komutu `PATH` içinde olmalı; kurulum için Infisical CLI dokümantasyonuna bakın).
 - Hedef dizinde (`DEPLOY_APP_DIR`, varsayılan `/opt/app`) çalıştırılabilir bir Compose projesi.
 
-### GitHub üzerinden tek komutla kurulum
+### GitHub üzerinden tek komutla kurulum ve güncelleme
 
-Script GitHub'daki en son release'i (`latest`) ve `SHA256SUMS` dosyasını otomatik bulur, SHA-256 doğrulamasını yapar ve systemd servisini kurar. Platformu en üstte bir ortam değişkeniyle belirtmeniz yeterlidir:
+Repo klonlamadan, tek satırla en son sürümü kurun veya mevcut systemd kurulumunu güncelleyin:
 
 ```bash
-PLATFORM=arm64 # amd64 veya arm64; boş bırakırsanız otomatik algılanır
-curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh | sudo PLATFORM="$PLATFORM" sh
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh | sudo sh
 ```
 
-`PLATFORM=arm64` örneğinde `deploy-agent-linux-arm64.tar.gz` indirilir. Sürüm etiketi belirtmenize gerek yoktur; GitHub'daki en son release otomatik seçilir. `PLATFORM` boşsa mimari `uname -m` ile algılanır. `x86_64`/`aarch64` değerleri de kabul edilir.
+Script GitHub'daki en son release'i (`latest`) ve `SHA256SUMS` dosyasını otomatik bulur, SHA-256 doğrulamasını yapar. Platformu `uname -m` ile algılar ve varsayılan olarak kullanır; ardından İngilizce sorularla onay ister:
 
-Belirli bir sürümü kurmak için:
-
-```bash
-PLATFORM=arm64
-curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
-  | sudo PLATFORM="$PLATFORM" sh -s -- --version v0.1.0
+```text
+Platform [amd64/arm64] (default: amd64):
+Install deploy-agent (latest) for linux/amd64? [Y/n]:
 ```
 
-Script varsayılan olarak kurulumdan sonra `deploy-agent.service` servisini etkinleştirip başlatır. `DEPLOY_APP_DIR` (varsayılan `/opt/app`) mevcut değilse veya daha önce socket activation etkinleştirilmişse doğrudan servisi başlatmaz, mevcut kipi korur ve bilgi verir. Sadece dosyaları kurmak için `--no-start` ekleyin:
+Mevcut systemd kurulumu bulunursa onay sorusu `Update existing deploy-agent (latest) for linux/amd64? [Y/n]:` şeklinde gelir.
+
+- Varsayılan platformu kabul etmek için **Enter**'a basın.
+- Platformu elle değiştirmek için `amd64` veya `arm64` yazın (`x86_64`/`aarch64` de kabul edilir).
+- Kurulumu iptal etmek için onay sorusuna `n` yazın.
+- Sürüm etiketi girmeniz gerekmez; GitHub'daki en son release otomatik seçilir.
+
+Etkileşim olmadan (örneğin otomasyon veya CI için) varsayılanları kabul etmek için:
 
 ```bash
-PLATFORM=arm64
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh | sudo sh -s -- --yes
+```
+
+Platformu ve/veya sürümü elle sabitlemek için:
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
-  | sudo PLATFORM="$PLATFORM" sh -s -- --no-start
+  | sudo sh -s -- --platform arm64 --yes
+
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
+  | sudo sh -s -- --version v0.1.0 --yes
+```
+
+Mevcut kurulum algılanırsa script güncelleme yapar:
+
+- `/etc/deploy-agent/agent.env` dosyası korunur.
+- Binary ve systemd unit dosyaları yenilenir.
+- Doğrudan modda servis etkinleştirilip yeni binary ile yeniden başlatılır.
+- Socket activation etkinse bu kip korunur; servis çalışıyorsa yeniden başlatılır, boştaysa yeni binary bir sonraki bağlantıda kullanılır.
+
+İlk kurulumda `DEPLOY_APP_DIR` (varsayılan `/opt/app`) mevcut değilse doğrudan servis başlatılmaz, ayarları düzenlemeniz için bilgi verilir. Sadece dosyaları kurup servisi başlatmamak için `--no-start` ekleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
+  | sudo sh -s -- --yes --no-start
 ```
 
 Notlar:
 
 - GitHub deposu ve release'ler herkese açık olmalıdır; aksi halde kimlik doğrulamasız indirme başarısız olur.
-- Mevcut `/etc/deploy-agent/agent.env` dosyası güncellemelerde korunur.
-- Güncellemede binary ve systemd unit'leri yenilenir; doğrudan modda servis otomatik yeniden başlatılır.
+- Etkileşimli sorular terminalden (`/dev/tty`) okunur; `curl ... | sudo sh` şeklinde çalıştırmak soruları engellemez.
+- Terminal yoksa `--yes` verilmesi gerekir; platform otomatik algılanır veya `--platform amd64|arm64` ile sabitlenebilir.
+- Kurulum scripti `amd64` ve `arm64` platformlarını destekler (`linux/amd64`, `linux/arm64`).
 
 ### Release paketini elle kurma
 
@@ -168,7 +194,7 @@ sudo ./scripts/install-systemd.sh --bin target/release/deploy-agent
 `install-systemd.sh` şunları yapar:
 
 - `deploy-agent` sistem kullanıcısını ve grubunu oluşturur, kullanıcıyı `docker` grubuna ekler.
-- Binary'yi `/usr/local/bin/deploy-agent` altına, unit dosyalarını `/etc/systemd/system/` altına kopyalar.
+- Binary'yi `/usr/local/bin/deploy-agent` altına, unit dosyalarını `/etc/systemd/system/` altına kopyalar; mevcut kurulumda bunları günceller.
 - `/etc/deploy-agent/agent.env` dosyasını ilk kurulumda rastgele bir secret ile oluşturur; mevcut dosyayı **asla ezmez**.
 - `systemctl daemon-reload` çalıştırır; servisi kendiliğinden başlatmaz (uzak kurulum scripti ayrıca etkinleştirip başlatır).
 
