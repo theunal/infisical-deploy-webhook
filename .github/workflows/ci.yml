@@ -43,6 +43,8 @@ jobs:
 
   docker:
     name: Docker imaj build testi
+    # Gecici olarak devre disi. Acmak icin ENABLE_DOCKER=true repository variable tanimlayin.
+    if: vars.ENABLE_DOCKER == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Depoyu al

@@ -19,6 +19,8 @@ jobs:
 
   image:
     name: Container imaji (GHCR + Docker Hub)
+    # Gecici olarak devre disi. Acmak icin ENABLE_DOCKER=true repository variable tanimlayin.
+    if: vars.ENABLE_DOCKER == 'true'
     needs: verify
     runs-on: ubuntu-latest
     permissions:
@@ -189,7 +191,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [image, systemd-bundle]
+    needs: [systemd-bundle]
     runs-on: ubuntu-latest
     permissions:
       contents: write

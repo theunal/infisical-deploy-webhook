@@ -357,9 +357,9 @@ curl -X POST "http://127.0.0.1:8000/v1/update" \
 
 ## GitHub Actions ve Release Akışı
 
-- **CI** (`.github/workflows/ci.yml`): pull request ve `main` push'larında `shellcheck`, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `docker compose config` ve push etmeden Docker imaj build'i çalışır.
+- **CI** (`.github/workflows/ci.yml`): pull request ve `main` push'larında `shellcheck`, `cargo fmt --check`, `cargo clippy -D warnings` ve `cargo test` çalışır. Docker imaj build job'ı (`docker compose config` ve imaj build testi) şu an geçici olarak devre dışıdır (`ENABLE_DOCKER` repository variable'ı tanımlı değil; açmak için **Settings → Secrets and variables → Actions → Variables** altında `ENABLE_DOCKER=true` ekleyin).
 - **Release** (`.github/workflows/release.yml`): yalnızca `vX.Y.Z` biçimindeki etiketlerde çalışır. Önce CI kontrollerini çalıştırır, ardından:
-  - `linux/amd64` ve `linux/arm64` imajlarını GHCR'ye ve secret tanımlıysa Docker Hub'a gönderir (`X.Y.Z`, `X.Y`, `latest`).
+  - GHCR/Docker Hub imaj job'ı şu an geçici olarak devre dışıdır (`ENABLE_DOCKER=true` repository variable'ı tanımlanınca etkinleşir). Etkinleştirildiğinde `linux/amd64` ve `linux/arm64` imajlarını GHCR'ye ve secret tanımlıysa Docker Hub'a gönderir (`X.Y.Z`, `X.Y`, `latest`).
   - GitHub'ın amd64 ve arm64 runner'larında statik musl binary'leri derler; her mimari için systemd unit'leri, kurulum scriptleri ve README içeren `deploy-agent-linux-amd64.tar.gz` ve `deploy-agent-linux-arm64.tar.gz` paketlerini üretir.
   - İki paketi ve birleştirilmiş `SHA256SUMS` dosyasını GitHub Release'e ekler.
 
