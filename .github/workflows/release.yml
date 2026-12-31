@@ -15,12 +15,14 @@ concurrency:
 jobs:
   verify:
     name: CI kontrolleri
+    # Gecici olarak devre disi. Acmak icin ENABLE_RELEASE=true repository variable tanimlayin.
+    if: vars.ENABLE_RELEASE == 'true'
     uses: ./.github/workflows/ci.yml
 
   image:
     name: Container imaji (GHCR + Docker Hub)
     # Gecici olarak devre disi. Acmak icin ENABLE_DOCKER=true repository variable tanimlayin.
-    if: vars.ENABLE_DOCKER == 'true'
+    if: vars.ENABLE_RELEASE == 'true' && vars.ENABLE_DOCKER == 'true'
     needs: verify
     runs-on: ubuntu-latest
     permissions:
@@ -113,6 +115,8 @@ jobs:
 
   systemd-bundle:
     name: systemd paketi (${{ matrix.arch }})
+    # Gecici olarak devre disi. Acmak icin ENABLE_RELEASE=true repository variable tanimlayin.
+    if: vars.ENABLE_RELEASE == 'true'
     needs: verify
     strategy:
       fail-fast: false
@@ -191,6 +195,8 @@ jobs:
 
   release:
     name: GitHub Release
+    # Gecici olarak devre disi. Acmak icin ENABLE_RELEASE=true repository variable tanimlayin.
+    if: vars.ENABLE_RELEASE == 'true'
     needs: [systemd-bundle]
     runs-on: ubuntu-latest
     permissions:
