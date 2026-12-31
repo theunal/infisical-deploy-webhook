@@ -29,6 +29,7 @@ PLATFORM="${PLATFORM:-}"
 PORT="${PORT:-}"
 DEPLOY_APP_DIR="${DEPLOY_APP_DIR:-}"
 INSTALL_DIR="${INSTALL_DIR:-}"
+DEPLOY_WEBHOOK_SECRET="${DEPLOY_WEBHOOK_SECRET:-}"
 
 usage() {
     cat <<EOF
@@ -58,10 +59,15 @@ Environment variables:
   INSTALL_DIR=DIR        Directory for the deploy-agent binary (default:
                          /usr/local/bin, or existing ExecStart directory).
                          Must be an absolute path.
+  DEPLOY_WEBHOOK_SECRET=SECRET  Webhook Bearer token (at least 16 characters;
+                         allowed: letters, digits and ._~+/=-). Default: a
+                         random 64-hex secret on first install; an existing
+                         value is kept on update unless this variable is set.
 
 When updating, existing settings are preserved unless the corresponding
 environment variable is provided.
 
+The webhook secret is printed at the end of the installation.
 Supported platforms: linux/amd64 (x86_64), linux/arm64 (aarch64).
 EOF
 }
@@ -106,6 +112,14 @@ validate_abs_path() {
     case "$value" in
         *'
 '*) die "$name must not contain newlines" ;;
+    esac
+}
+
+validate_webhook_secret() {
+    value=$1
+    [ "${#value}" -ge 16 ] || die "DEPLOY_WEBHOOK_SECRET must be at least 16 characters."
+    case "$value" in
+        *[!A-Za-z0-9._~+/=-]*) die "DEPLOY_WEBHOOK_SECRET contains invalid characters. Allowed: letters, digits and ._~+/=-." ;;
     esac
 }
 
@@ -168,6 +182,9 @@ if [ -n "$DEPLOY_APP_DIR" ]; then
 fi
 if [ -n "$INSTALL_DIR" ]; then
     validate_abs_path "INSTALL_DIR" "$INSTALL_DIR"
+fi
+if [ -n "$DEPLOY_WEBHOOK_SECRET" ]; then
+    validate_webhook_secret "$DEPLOY_WEBHOOK_SECRET"
 fi
 
 DEFAULT_ARCH=""
@@ -339,6 +356,7 @@ else
     step "Installing systemd service..."
 fi
 PORT="$PORT" DEPLOY_APP_DIR="$DEPLOY_APP_DIR" INSTALL_DIR="$INSTALL_DIR" \
+    DEPLOY_WEBHOOK_SECRET="$DEPLOY_WEBHOOK_SECRET" \
     sh "$TMP_DIR/extract/scripts/install-systemd.sh" --bin "$TMP_DIR/extract/deploy-agent" < /dev/null
 
 print_summary() {
@@ -347,7 +365,8 @@ print_summary() {
     else
         success "Installation complete."
     fi
-    hint "Webhook secret: sudo grep ^DEPLOY_WEBHOOK_SECRET= ${ENV_FILE}"
+    secret_value=$(sed -n 's/^DEPLOY_WEBHOOK_SECRET=//p' "$ENV_FILE" | tail -n 1)
+    printf '%sWebhook secret: %s%s\n' "$C_BOLD$C_GREEN" "$secret_value" "$C_RESET"
 }
 
 if [ "$START_SERVICE" -eq 0 ]; then

@@ -138,14 +138,24 @@ Kurulum ayarlarını komutun başında ortam değişkeni olarak verebilirsiniz:
 | `PORT` | HTTP dinleme portu (`1-65535`). `agent.env` içindeki `LISTEN_ADDR` ve socket unit'indeki `ListenStream` değerini günceller. | `8000` |
 | `DEPLOY_APP_DIR` | Compose projesinin bulunduğu mutlak dizin. Belirtilirse dizin yoksa oluşturulur ve `agent.env` içine yazılır. | `/opt/app` |
 | `INSTALL_DIR` | `deploy-agent` binary'sinin kurulacağı mutlak dizin. Systemd unit'indeki `ExecStart` buna göre güncellenir. | `/usr/local/bin` |
+| `DEPLOY_WEBHOOK_SECRET` | Webhook Bearer anahtarı (en az 16 karakter; harf, rakam ve `._~+/=-`). Belirtilmezse ilk kurulumda rastgele 64 karakter üretilir, güncellemede mevcut değer korunur. | Rastgele |
 | `PLATFORM` | Mimariyi zorlar (`amd64` veya `arm64`). | Otomatik (`uname -m`) |
 
-Örnek — 8080 portu, `/srv/myapp` compose dizini ve `/opt/deploy-agent` binary dizini ile kurulum:
+Örnek — 8080 portu, `/srv/myapp` compose dizini, `/opt/deploy-agent` binary dizini ve kendi webhook anahtarınızla kurulum:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/main/scripts/install.sh \
-  | sudo PORT=8080 DEPLOY_APP_DIR=/srv/myapp INSTALL_DIR=/opt/deploy-agent sh
+  | sudo PORT=8080 DEPLOY_APP_DIR=/srv/myapp INSTALL_DIR=/opt/deploy-agent \
+      DEPLOY_WEBHOOK_SECRET="uzun-ve-gizli-anahtariniz-1234" sh
 ```
+
+Kurulum veya güncelleme sonunda kullanılacak anahtar ekrana yazılır:
+
+```text
+Webhook secret: <anahtar>
+```
+
+`DEPLOY_WEBHOOK_SECRET` verilmezse ilk kurulumda rastgele üretilir ve güncellemelerde değişmez. Yalnızca açıkça yeni bir değer verirseniz güncellenir.
 
 Varsayılanları etkileşimsiz kabul etmek için (`--yes` eklendiğinde `PORT` verilmezse `8000`, `DEPLOY_APP_DIR` verilmezse `/opt/app` kullanılır):
 
@@ -168,7 +178,7 @@ curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/ma
 
 Mevcut kurulum algılanırsa script güncelleme yapar:
 
-- `/etc/deploy-agent/agent.env` dosyası korunur. Yalnızca `PORT` veya `DEPLOY_APP_DIR` açıkça verilmişse ilgili değer güncellenir.
+- `/etc/deploy-agent/agent.env` dosyası korunur. Yalnızca `PORT`, `DEPLOY_APP_DIR` veya `DEPLOY_WEBHOOK_SECRET` açıkça verilmişse ilgili değer güncellenir.
 - Binary ve systemd unit dosyaları yenilenir.
 - `INSTALL_DIR` verilmemişse mevcut `ExecStart` dizini korunur.
 - `PORT` verilmemişse mevcut port (`agent.env` ve socket unit'i) korunur.
@@ -217,6 +227,7 @@ Port ve dizinleri ortam değişkenleriyle doğrudan `install-systemd.sh` dosyas�
 
 ```bash
 sudo PORT=8080 DEPLOY_APP_DIR=/srv/myapp INSTALL_DIR=/opt/deploy-agent \
+  DEPLOY_WEBHOOK_SECRET="uzun-ve-gizli-anahtariniz-1234" \
   ./scripts/install-systemd.sh --bin target/release/deploy-agent
 ```
 
@@ -224,7 +235,8 @@ sudo PORT=8080 DEPLOY_APP_DIR=/srv/myapp INSTALL_DIR=/opt/deploy-agent \
 
 - `deploy-agent` sistem kullanıcısını ve grubunu oluşturur, kullanıcıyı `docker` grubuna ekler.
 - Binary'yi `INSTALL_DIR` (varsayılan `/usr/local/bin`) altına `deploy-agent` adıyla kopyalar; unit dosyalarını `/etc/systemd/system/` altına yazar ve mevcut kurulumda bunları günceller.
-- `/etc/deploy-agent/agent.env` dosyasını ilk kurulumda rastgele bir secret ile oluşturur; mevcut dosyayı **asla ezmez** (yalnızca açıkça verilen `PORT` / `DEPLOY_APP_DIR` değerlerini günceller).
+- `/etc/deploy-agent/agent.env` dosyasını ilk kurulumda rastgele bir secret ile oluşturur; mevcut dosyayı **asla ezmez** (yalnızca açıkça verilen `PORT` / `DEPLOY_APP_DIR` / `DEPLOY_WEBHOOK_SECRET` değerlerini günceller).
+- Kurulum sonunda kullanılacak webhook anahtarını `Webhook secret: <anahtar>` satırıyla ekrana yazar.
 - `PORT` verilmişse `LISTEN_ADDR` ve socket unit'indeki `ListenStream` değerini bu portla günceller.
 - `DEPLOY_APP_DIR` verilmiş ve dizin yoksa oluşturur.
 - `systemctl daemon-reload` çalıştırır; servisi kendiliğinden başlatmaz (uzak kurulum scripti ayrıca etkinleştirip başlatır).

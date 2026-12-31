@@ -33,6 +33,7 @@ BIN=""
 PORT="${PORT:-}"
 DEPLOY_APP_DIR="${DEPLOY_APP_DIR:-}"
 INSTALL_DIR="${INSTALL_DIR:-}"
+DEPLOY_WEBHOOK_SECRET="${DEPLOY_WEBHOOK_SECRET:-}"
 
 usage() {
     cat <<'EOF'
@@ -57,8 +58,13 @@ Environment variables:
   INSTALL_DIR=DIR   Directory for the deploy-agent binary (default:
                     /usr/local/bin, or the existing ExecStart directory).
                     Must be an absolute path.
+  DEPLOY_WEBHOOK_SECRET=SECRET  Webhook Bearer token (at least 16 characters;
+                    allowed: letters, digits and ._~+/=-). Default: a random
+                    64-hex secret on first install; an existing value is kept
+                    on update unless this variable is provided.
 
 Requirements: systemd, Docker Engine + compose plugin, Infisical CLI.
+The webhook secret is printed at the end of the installation.
 After installation, edit /etc/deploy-agent/agent.env.
 EOF
 }
@@ -114,20 +120,29 @@ validate_abs_path() {
     esac
 }
 
+validate_webhook_secret() {
+    value=$1
+    [ "${#value}" -ge 16 ] || die "DEPLOY_WEBHOOK_SECRET must be at least 16 characters."
+    case "$value" in
+        *[!A-Za-z0-9._~+/=-]*) die "DEPLOY_WEBHOOK_SECRET contains invalid characters. Allowed: letters, digits and ._~+/=-." ;;
+    esac
+}
+
 set_env_value() {
-    key=$1
-    value=$2
-    file=$3
-    dir=$(dirname -- "$file")
-    tmp_file=$(mktemp "$dir/.agent.env.XXXXXX")
-    awk -v key="$key" -v value="$value" '
+    _sev_key=$1
+    _sev_value=$2
+    _sev_file=$3
+    _sev_dir=$(dirname -- "$_sev_file")
+    _sev_tmp=$(mktemp "$_sev_dir/.agent.env.XXXXXX")
+    NEW_VALUE="$_sev_value" awk -v key="$_sev_key" '
+        BEGIN { value = ENVIRON["NEW_VALUE"] }
         index($0, key "=") == 1 { print key "=" value; found = 1; next }
         { print }
         END { if (!found) print key "=" value }
-    ' "$file" > "$tmp_file"
-    chmod 0600 "$tmp_file"
-    chown root:root "$tmp_file"
-    mv "$tmp_file" "$file"
+    ' "$_sev_file" > "$_sev_tmp"
+    chmod 0600 "$_sev_tmp"
+    chown root:root "$_sev_tmp"
+    mv "$_sev_tmp" "$_sev_file"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -169,6 +184,9 @@ if [ -n "$DEPLOY_APP_DIR" ]; then
 fi
 if [ -n "$INSTALL_DIR" ]; then
     validate_abs_path "INSTALL_DIR" "$INSTALL_DIR"
+fi
+if [ -n "$DEPLOY_WEBHOOK_SECRET" ]; then
+    validate_webhook_secret "$DEPLOY_WEBHOOK_SECRET"
 fi
 
 if [ -z "$BIN" ]; then
@@ -314,24 +332,35 @@ install -d -m 0750 -o root -g root "$ENV_DIR"
 install -m 0640 -o root -g root "$ENV_EXAMPLE" "$ENV_DIR/agent.env.example"
 
 if [ ! -f "$ENV_FILE" ]; then
-    secret=$(random_hex)
+    if [ -n "$DEPLOY_WEBHOOK_SECRET" ]; then
+        secret=$DEPLOY_WEBHOOK_SECRET
+        secret_source="custom"
+    else
+        secret=$(random_hex)
+        secret_source="random"
+    fi
     tmp_file=$(mktemp "$ENV_DIR/.agent.env.XXXXXX")
-    sed "s|^DEPLOY_WEBHOOK_SECRET=.*|DEPLOY_WEBHOOK_SECRET=$secret|" "$ENV_EXAMPLE" > "$tmp_file"
+    cp "$ENV_EXAMPLE" "$tmp_file"
+    set_env_value "DEPLOY_WEBHOOK_SECRET" "$secret" "$tmp_file"
     if [ "$port_explicit" -eq 1 ]; then
-        escaped_listen=$(sed_escape "${listen_host}:${PORT}")
-        sed "s|^LISTEN_ADDR=.*|LISTEN_ADDR=${escaped_listen}|" "$tmp_file" > "$tmp_file.2"
-        mv "$tmp_file.2" "$tmp_file"
+        set_env_value "LISTEN_ADDR" "${listen_host}:${PORT}" "$tmp_file"
     fi
     if [ -n "$DEPLOY_APP_DIR" ]; then
-        escaped_app_dir=$(sed_escape "$DEPLOY_APP_DIR")
-        sed "s|^DEPLOY_APP_DIR=.*|DEPLOY_APP_DIR=${escaped_app_dir}|" "$tmp_file" > "$tmp_file.2"
-        mv "$tmp_file.2" "$tmp_file"
+        set_env_value "DEPLOY_APP_DIR" "$DEPLOY_APP_DIR" "$tmp_file"
     fi
     chmod 0600 "$tmp_file"
     chown root:root "$tmp_file"
     mv "$tmp_file" "$ENV_FILE"
-    success "Created: ${ENV_FILE} (with a random secret)"
+    if [ "$secret_source" = "custom" ]; then
+        success "Created: ${ENV_FILE} (with the provided webhook secret)"
+    else
+        success "Created: ${ENV_FILE} (with a random secret)"
+    fi
 else
+    if [ -n "$DEPLOY_WEBHOOK_SECRET" ]; then
+        set_env_value "DEPLOY_WEBHOOK_SECRET" "$DEPLOY_WEBHOOK_SECRET" "$ENV_FILE"
+        step "Webhook secret updated in ${ENV_FILE}"
+    fi
     if [ "$port_explicit" -eq 1 ]; then
         set_env_value "LISTEN_ADDR" "${listen_host}:${PORT}" "$ENV_FILE"
     fi
@@ -353,10 +382,12 @@ fi
 
 systemctl daemon-reload
 
+webhook_secret_value=$(sed -n 's/^DEPLOY_WEBHOOK_SECRET=//p' "$ENV_FILE" | tail -n 1)
+
 printf '\n'
 success "Installation complete."
+printf '%sWebhook secret: %s%s\n' "$C_BOLD$C_GREEN" "$webhook_secret_value" "$C_RESET"
 step "1) Edit settings: ${ENV_FILE}"
-hint "   Show the secret: sudo grep ^DEPLOY_WEBHOOK_SECRET= ${ENV_FILE}"
 info "   Active port: ${PORT}; compose directory: $(sed -n 's/^DEPLOY_APP_DIR=//p' "$ENV_FILE" | tail -n 1)"
 info "   Place compose.yaml (or docker-compose.yml) under DEPLOY_APP_DIR."
 step "2) For direct mode:"
