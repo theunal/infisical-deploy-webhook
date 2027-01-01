@@ -255,7 +255,7 @@ async fn idle(state: Arc<AppState>, limit: Duration) {
 
 async fn ctrl_c_signal() {
     if let Err(e) = tokio::signal::ctrl_c().await {
-        eprintln!("ctrl-c sinyali dinlenemedi: {e}");
+        eprintln!("failed to listen for ctrl-c signal: {e}");
         std::future::pending::<()>().await;
     }
 }
@@ -269,7 +269,7 @@ async fn terminate_signal() {
             sig.recv().await;
         }
         Err(e) => {
-            eprintln!("SIGTERM sinyali dinlenemedi: {e}");
+            eprintln!("failed to listen for SIGTERM signal: {e}");
             std::future::pending::<()>().await;
         }
     }
@@ -307,7 +307,7 @@ async fn bind_listener(listen_addr: &str) -> Result<TcpListener, Box<dyn std::er
 
     TcpListener::bind(listen_addr)
         .await
-        .map_err(|e| format!("LISTEN_ADDR ({listen_addr}) dinlenemedi: {e}").into())
+        .map_err(|e| format!("failed to bind LISTEN_ADDR ({listen_addr}): {e}").into())
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -317,7 +317,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = bind_listener(&config.listen_addr).await?;
     if let Ok(addr) = listener.local_addr() {
-        eprintln!("deploy-agent dinleniyor: http://{addr}");
+        eprintln!("deploy-agent listening on http://{addr}");
     }
 
     let app = Router::new()

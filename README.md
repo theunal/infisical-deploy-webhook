@@ -311,7 +311,7 @@ Socket modunda düşük port kullanmayın; ters proxy tercih edin.
 - `agent.env` dosyası `root:root` ve `0600` izinlerle tutulur; Infisical client ID/secret ve project ID bu dosyada saklanır, webhook gövdesine veya GitHub'a konmaz.
 - Kurulum scripti `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` / `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET` değerlerini ortamdan alırsa `agent.env` içine yazar ve asla ekrana basmaz. Elle eklemek için `sudo nano /etc/deploy-agent/agent.env` kullanın.
 - Servis `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true` ve `PrivateTmp=true` gibi sıkılaştırmalarla çalışır.
-- Infisical CLI'ın oturum/önbellek dosyaları için `HOME=/var/lib/deploy-agent` kullanılır. Private registry kimlik bilgileri kullanılacaksa Docker config dosyası `/var/lib/deploy-agent/.docker/config.json` altına konabilir.
+- Infisical CLI'ın oturum/önbellek dosyaları için `HOME=/var/lib/deploy-agent` kullanılır. Kurulum scripti `/var/lib/deploy-agent/.docker` dizinini `deploy-agent:deploy-agent` ve `0700` izinle otomatik oluşturur; private registry için kurulum sonunda gösterilen komutla giriş yapılır: `sudo -u deploy-agent docker --config /var/lib/deploy-agent/.docker login -u <dockerhub-kullanici>`. Config dosyası `/var/lib/deploy-agent/.docker/config.json` altında `0600` olarak tutulmalıdır.
 - Docker socket erişimi `docker` grubu üzerinden verilir; bu da host üzerinde root yetkisine eşdeğerdir.
 
 ### Sorun giderme

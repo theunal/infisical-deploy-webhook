@@ -399,6 +399,7 @@ print_summary() {
     fi
     step "Configuration: ${ENV_FILE} (root:root, 0600)"
     hint "Webhook secret is stored in ${ENV_FILE}. View it with: sudo cat ${ENV_FILE}"
+    hint "Docker registry login: sudo -u deploy-agent docker --config /var/lib/deploy-agent/.docker login -u <dockerhub-username>"
 }
 
 if [ "$START_SERVICE" -eq 0 ]; then

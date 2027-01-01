@@ -53,7 +53,7 @@ impl Config {
             Ok(value) => Ok(Some(value)),
             Err(env::VarError::NotPresent) => Ok(None),
             Err(env::VarError::NotUnicode(_)) => {
-                Err(ConfigError::new(format!("{name} gecerli UTF-8 degil")))
+                Err(ConfigError::new(format!("{name} is not valid UTF-8")))
             }
         })
     }
@@ -64,7 +64,7 @@ impl Config {
     {
         let webhook_secret = lookup("DEPLOY_WEBHOOK_SECRET")?
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| ConfigError::new("DEPLOY_WEBHOOK_SECRET eksik"))?;
+            .ok_or_else(|| ConfigError::new("DEPLOY_WEBHOOK_SECRET is missing"))?;
         validate_secret(&webhook_secret)?;
 
         let app_dir_raw = lookup("DEPLOY_APP_DIR")?.unwrap_or_else(|| DEFAULT_APP_DIR.to_owned());
@@ -73,17 +73,17 @@ impl Config {
 
         let infisical_project_id = lookup("INFISICAL_PROJECT_ID")?
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| ConfigError::new("INFISICAL_PROJECT_ID eksik"))?;
+            .ok_or_else(|| ConfigError::new("INFISICAL_PROJECT_ID is missing"))?;
         validate_project_id(&infisical_project_id)?;
 
         let infisical_client_id = lookup("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID")?
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| ConfigError::new("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID eksik"))?;
+            .ok_or_else(|| ConfigError::new("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID is missing"))?;
         validate_credential("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", &infisical_client_id)?;
 
         let infisical_client_secret = lookup("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET")?
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| ConfigError::new("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET eksik"))?;
+            .ok_or_else(|| ConfigError::new("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET is missing"))?;
         validate_credential(
             "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET",
             &infisical_client_secret,
@@ -97,7 +97,7 @@ impl Config {
             lookup("DEPLOY_DEFAULT_ENV")?.unwrap_or_else(|| DEFAULT_DEPLOY_ENV.to_owned());
         if !valid_env(&default_env) {
             return Err(ConfigError::new(format!(
-                "DEPLOY_DEFAULT_ENV gecersiz: {default_env:?}"
+                "DEPLOY_DEFAULT_ENV is invalid: {default_env:?}"
             )));
         }
 
@@ -105,7 +105,7 @@ impl Config {
             lookup("WEBHOOK_PATH")?.unwrap_or_else(|| DEFAULT_WEBHOOK_PATH.to_owned());
         if !valid_webhook_path(&webhook_path) {
             return Err(ConfigError::new(format!(
-                "WEBHOOK_PATH gecersiz: {webhook_path:?}"
+                "WEBHOOK_PATH is invalid: {webhook_path:?}"
             )));
         }
 
@@ -116,13 +116,13 @@ impl Config {
         )?;
         if deploy_timeout_secs == 0 {
             return Err(ConfigError::new(
-                "DEPLOY_TIMEOUT_SECS sifirdan buyuk olmali",
+                "DEPLOY_TIMEOUT_SECS must be greater than zero",
             ));
         }
 
         let listen_addr = lookup("LISTEN_ADDR")?.unwrap_or_else(|| DEFAULT_LISTEN_ADDR.to_owned());
         if listen_addr.trim().is_empty() {
-            return Err(ConfigError::new("LISTEN_ADDR bos olamaz"));
+            return Err(ConfigError::new("LISTEN_ADDR must not be empty"));
         }
 
         let idle_exit_secs = parse_u64(
@@ -138,7 +138,7 @@ impl Config {
         )?;
         if max_body_bytes == 0 || max_body_bytes > MAX_MAX_BODY_BYTES as u64 {
             return Err(ConfigError::new(format!(
-                "MAX_BODY_BYTES 1 ile {MAX_MAX_BODY_BYTES} arasinda olmali"
+                "MAX_BODY_BYTES must be between 1 and {MAX_MAX_BODY_BYTES}"
             )));
         }
 
@@ -149,7 +149,7 @@ impl Config {
         )?;
         if body_read_timeout_secs == 0 || body_read_timeout_secs > MAX_BODY_READ_TIMEOUT_SECS {
             return Err(ConfigError::new(format!(
-                "BODY_READ_TIMEOUT_SECS 1 ile {MAX_BODY_READ_TIMEOUT_SECS} arasinda olmali"
+                "BODY_READ_TIMEOUT_SECS must be between 1 and {MAX_BODY_READ_TIMEOUT_SECS}"
             )));
         }
 
@@ -177,19 +177,19 @@ fn parse_u64(raw: Option<String>, name: &str, default: u64) -> Result<u64, Confi
         Some(value) => value
             .trim()
             .parse::<u64>()
-            .map_err(|_| ConfigError::new(format!("{name} gecerli bir tam sayi degil"))),
+            .map_err(|_| ConfigError::new(format!("{name} is not a valid integer"))),
     }
 }
 
 fn validate_secret(secret: &str) -> Result<(), ConfigError> {
     if secret.len() < MIN_SECRET_LEN {
         return Err(ConfigError::new(format!(
-            "DEPLOY_WEBHOOK_SECRET en az {MIN_SECRET_LEN} karakter olmali"
+            "DEPLOY_WEBHOOK_SECRET must be at least {MIN_SECRET_LEN} characters"
         )));
     }
     if secret.bytes().any(|b| b.is_ascii_control()) {
         return Err(ConfigError::new(
-            "DEPLOY_WEBHOOK_SECRET kontrol karakteri iceremez",
+            "DEPLOY_WEBHOOK_SECRET must not contain control characters",
         ));
     }
     Ok(())
@@ -197,15 +197,15 @@ fn validate_secret(secret: &str) -> Result<(), ConfigError> {
 
 fn validate_app_dir(value: &str) -> Result<(), ConfigError> {
     if value.trim().is_empty() {
-        return Err(ConfigError::new("DEPLOY_APP_DIR bos olamaz"));
+        return Err(ConfigError::new("DEPLOY_APP_DIR must not be empty"));
     }
     let path = PathBuf::from(value);
     if !path.is_absolute() {
-        return Err(ConfigError::new("DEPLOY_APP_DIR mutlak bir yol olmali"));
+        return Err(ConfigError::new("DEPLOY_APP_DIR must be an absolute path"));
     }
     if !path.is_dir() {
         return Err(ConfigError::new(format!(
-            "DEPLOY_APP_DIR mevcut bir dizin degil: {value}"
+            "DEPLOY_APP_DIR is not an existing directory: {value}"
         )));
     }
     Ok(())
@@ -228,7 +228,7 @@ fn validate_project_id(value: &str) -> Result<(), ConfigError> {
         && !value.chars().any(|c| c.is_whitespace() || c.is_control());
     if !valid {
         return Err(ConfigError::new(format!(
-            "INFISICAL_PROJECT_ID gecersiz: {value:?}"
+            "INFISICAL_PROJECT_ID is invalid: {value:?}"
         )));
     }
     Ok(())
@@ -241,7 +241,7 @@ fn validate_credential(name: &str, value: &str) -> Result<(), ConfigError> {
         && value.len() <= 512
         && !value.chars().any(|c| c.is_whitespace() || c.is_control());
     if !valid {
-        return Err(ConfigError::new(format!("{name} gecersiz")));
+        return Err(ConfigError::new(format!("{name} is invalid")));
     }
     Ok(())
 }
@@ -259,7 +259,7 @@ fn validate_infisical_path(value: &str) -> Result<(), ConfigError> {
                 .all(|part| part != "." && part != ".."));
     if !valid {
         return Err(ConfigError::new(format!(
-            "INFISICAL_PATH gecersiz: {value:?}"
+            "INFISICAL_PATH is invalid: {value:?}"
         )));
     }
     Ok(())
@@ -386,7 +386,7 @@ mod tests {
             .err()
             .expect("eksik secret reddedilmeli")
             .to_string();
-        assert!(err.contains("DEPLOY_WEBHOOK_SECRET eksik"), "{err}");
+        assert!(err.contains("DEPLOY_WEBHOOK_SECRET is missing"), "{err}");
 
         let mut values = base_env();
         values.insert("DEPLOY_WEBHOOK_SECRET".to_owned(), "cok-kisa".to_owned());
@@ -394,7 +394,7 @@ mod tests {
             .err()
             .expect("kisa secret reddedilmeli")
             .to_string();
-        assert!(err.contains("en az 16 karakter"), "{err}");
+        assert!(err.contains("at least 16 characters"), "{err}");
     }
 
     #[test]
@@ -405,7 +405,7 @@ mod tests {
             .err()
             .expect("goreli app dir reddedilmeli")
             .to_string();
-        assert!(err.contains("mutlak"), "{err}");
+        assert!(err.contains("absolute path"), "{err}");
 
         let mut values = base_env();
         let missing = env::temp_dir()
@@ -417,7 +417,7 @@ mod tests {
             .err()
             .expect("olmayan app dir reddedilmeli")
             .to_string();
-        assert!(err.contains("mevcut bir dizin degil"), "{err}");
+        assert!(err.contains("not an existing directory"), "{err}");
     }
 
     #[test]
@@ -428,7 +428,7 @@ mod tests {
             .err()
             .expect("eksik project id reddedilmeli")
             .to_string();
-        assert!(err.contains("INFISICAL_PROJECT_ID eksik"), "{err}");
+        assert!(err.contains("INFISICAL_PROJECT_ID is missing"), "{err}");
 
         for invalid in [
             "",
@@ -453,7 +453,7 @@ mod tests {
             .expect("eksik client id reddedilmeli")
             .to_string();
         assert!(
-            err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID eksik"),
+            err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID is missing"),
             "{err}"
         );
 
@@ -464,7 +464,7 @@ mod tests {
             .expect("eksik client secret reddedilmeli")
             .to_string();
         assert!(
-            err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET eksik"),
+            err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET is missing"),
             "{err}"
         );
 
@@ -478,7 +478,7 @@ mod tests {
             .expect("bos client secret reddedilmeli")
             .to_string();
         assert!(
-            err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET eksik"),
+            err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET is missing"),
             "{err}"
         );
 
@@ -498,7 +498,7 @@ mod tests {
                 .expect("gecersiz client secret reddedilmeli")
                 .to_string();
             assert!(
-                err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET gecersiz"),
+                err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET is invalid"),
                 "{err}"
             );
             assert!(

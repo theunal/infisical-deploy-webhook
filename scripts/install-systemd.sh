@@ -26,6 +26,7 @@ SYSTEMD_DIR="$ROOT_DIR/deploy/systemd"
 ENV_EXAMPLE="$SYSTEMD_DIR/deploy-agent.env.example"
 ENV_DIR="/etc/deploy-agent"
 ENV_FILE="$ENV_DIR/agent.env"
+DOCKER_CONFIG_DIR="/var/lib/deploy-agent/.docker"
 SERVICE_FILE="/etc/systemd/system/deploy-agent.service"
 SOCKET_FILE="/etc/systemd/system/deploy-agent.socket"
 BIN=""
@@ -494,6 +495,11 @@ if ! id -nG deploy-agent | tr ' ' '\n' | grep -qx docker; then
     usermod -aG docker deploy-agent
 fi
 install -d -m 0750 -o deploy-agent -g deploy-agent /var/lib/deploy-agent
+install -d -m 0700 -o deploy-agent -g deploy-agent "$DOCKER_CONFIG_DIR"
+if [ -f "$DOCKER_CONFIG_DIR/config.json" ]; then
+    chown deploy-agent:deploy-agent "$DOCKER_CONFIG_DIR/config.json"
+    chmod 0600 "$DOCKER_CONFIG_DIR/config.json"
+fi
 
 # Binary installation directory.
 if [ -e "$INSTALL_DIR" ] && [ ! -d "$INSTALL_DIR" ]; then
@@ -620,3 +626,9 @@ step "3) For optional socket activation (instead of direct mode):"
 hint "   Set IDLE_EXIT_SECS=60 in ${ENV_FILE} and adjust the port in deploy-agent.socket."
 hint "   sudo systemctl disable --now deploy-agent.service"
 hint "   sudo systemctl enable --now deploy-agent.socket"
+step "4) Private Docker registry login (optional):"
+hint "   sudo -u deploy-agent docker --config ${DOCKER_CONFIG_DIR} login -u <dockerhub-username>"
+hint "   Or copy an existing config: sudo install -m 0600 -o deploy-agent -g deploy-agent <config.json> ${DOCKER_CONFIG_DIR}/config.json"
+if [ -n "$effective_app_dir" ]; then
+    hint "   Test pull: sudo -u deploy-agent env HOME=/var/lib/deploy-agent sh -c 'cd ${effective_app_dir} && docker compose pull'"
+fi
