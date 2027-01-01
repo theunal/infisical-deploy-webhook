@@ -374,8 +374,8 @@ Gövde boyutu sınırı ve okuma zaman aşımı, yetki kontrolünden sonra uygul
 ## GitHub Actions ve Release Akışı
 
 - **CI** (`.github/workflows/ci.yml`): pull request ve `main` push'larında `shellcheck`, `cargo fmt --check`, `cargo clippy -D warnings` ve `cargo test` çalışır. Docker imaj build job'ı (`docker compose config` ve imaj build testi) şu an geçici olarak devre dışıdır (`ENABLE_DOCKER` repository variable'ı tanımlı değil; açmak için **Settings → Secrets and variables → Actions → Variables** altında `ENABLE_DOCKER=true` ekleyin).
-- **Release** (`.github/workflows/release.yml`): yalnızca `vX.Y.Z` biçimindeki etiketlerde tetiklenir; ancak workflow şu an geçici olarak devre dışıdır (`ENABLE_RELEASE=true` repository variable'ı tanımlanana kadar tüm job'lar atlanır). Etkinleştirildiğinde önce CI kontrollerini çalıştırır, ardından:
-  - GHCR/Docker Hub imaj job'ı ayrıca `ENABLE_DOCKER=true` repository variable'ına bağlıdır. Etkinleştirildiğinde `linux/amd64` ve `linux/arm64` imajlarını GHCR'ye ve secret tanımlıysa Docker Hub'a gönderir (`X.Y.Z`, `X.Y`, `latest`).
+- **Release** (`.github/workflows/release.yml`): yalnızca `vX.Y.Z` biçimindeki etiketlerde tetiklenir. Önce CI kontrollerini çalıştırır, ardından:
+  - GHCR/Docker Hub imaj job'ı `ENABLE_DOCKER=true` repository variable'ı tanımlıysa çalışır; `linux/amd64` ve `linux/arm64` imajlarını GHCR'ye ve secret tanımlıysa Docker Hub'a gönderir (`X.Y.Z`, `X.Y`, `latest`).
   - GitHub'ın amd64 ve arm64 runner'larında statik musl binary'leri derler; her mimari için systemd unit'leri, kurulum scriptleri ve README içeren `deploy-agent-linux-amd64.tar.gz` ve `deploy-agent-linux-arm64.tar.gz` paketlerini üretir.
   - İki paketi ve birleştirilmiş `SHA256SUMS` dosyasını GitHub Release'e ekler.
 
