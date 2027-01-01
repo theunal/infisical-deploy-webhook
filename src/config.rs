@@ -34,6 +34,7 @@ impl std::error::Error for ConfigError {}
 pub struct Config {
     pub webhook_secret: String,
     pub app_dir: PathBuf,
+    pub infisical_project_id: String,
     pub infisical_path: String,
     pub default_env: String,
     pub webhook_path: String,
@@ -67,6 +68,11 @@ impl Config {
         let app_dir_raw = lookup("DEPLOY_APP_DIR")?.unwrap_or_else(|| DEFAULT_APP_DIR.to_owned());
         validate_app_dir(&app_dir_raw)?;
         let app_dir = PathBuf::from(&app_dir_raw);
+
+        let infisical_project_id = lookup("INFISICAL_PROJECT_ID")?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| ConfigError::new("INFISICAL_PROJECT_ID eksik"))?;
+        validate_project_id(&infisical_project_id)?;
 
         let infisical_path =
             lookup("INFISICAL_PATH")?.unwrap_or_else(|| DEFAULT_INFISICAL_PATH.to_owned());
@@ -135,6 +141,7 @@ impl Config {
         Ok(Self {
             webhook_secret,
             app_dir,
+            infisical_project_id,
             infisical_path,
             default_env,
             webhook_path,
@@ -196,6 +203,20 @@ pub fn valid_env(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn validate_project_id(value: &str) -> Result<(), ConfigError> {
+    let valid = !value.is_empty()
+        && value != "replace-with-your-project-id"
+        && value.len() <= 128
+        && !value.starts_with('-')
+        && !value.chars().any(|c| c.is_whitespace() || c.is_control());
+    if !valid {
+        return Err(ConfigError::new(format!(
+            "INFISICAL_PROJECT_ID gecersiz: {value:?}"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_infisical_path(value: &str) -> Result<(), ConfigError> {
     let valid = value == "/"
         || (!value.is_empty()
@@ -251,6 +272,10 @@ mod tests {
                 "0123456789abcdef".to_owned(),
             ),
             ("DEPLOY_APP_DIR".to_owned(), current_dir()),
+            (
+                "INFISICAL_PROJECT_ID".to_owned(),
+                "project-0123456789".to_owned(),
+            ),
         ])
     }
 
@@ -263,6 +288,7 @@ mod tests {
         let config = parse(&base_env()).expect("valid config");
 
         assert_eq!(config.app_dir, PathBuf::from(current_dir()));
+        assert_eq!(config.infisical_project_id, "project-0123456789");
         assert_eq!(config.infisical_path, "/");
         assert_eq!(config.default_env, "prod");
         assert_eq!(config.webhook_path, "/v1/update");
@@ -277,6 +303,10 @@ mod tests {
     fn values_can_be_overridden() {
         let mut values = base_env();
         values.insert("DEPLOY_WEBHOOK_SECRET".to_owned(), "x".repeat(32));
+        values.insert(
+            "INFISICAL_PROJECT_ID".to_owned(),
+            "project-override".to_owned(),
+        );
         values.insert("INFISICAL_PATH".to_owned(), "/backend/prod".to_owned());
         values.insert("DEPLOY_DEFAULT_ENV".to_owned(), "staging".to_owned());
         values.insert("WEBHOOK_PATH".to_owned(), "/hooks/deploy".to_owned());
@@ -288,6 +318,7 @@ mod tests {
 
         let config = parse(&values).expect("valid config");
 
+        assert_eq!(config.infisical_project_id, "project-override");
         assert_eq!(config.infisical_path, "/backend/prod");
         assert_eq!(config.default_env, "staging");
         assert_eq!(config.webhook_path, "/hooks/deploy");
@@ -338,6 +369,30 @@ mod tests {
             .expect("olmayan app dir reddedilmeli")
             .to_string();
         assert!(err.contains("mevcut bir dizin degil"), "{err}");
+    }
+
+    #[test]
+    fn missing_or_invalid_project_id_is_rejected() {
+        let mut values = base_env();
+        values.remove("INFISICAL_PROJECT_ID");
+        let err = parse(&values)
+            .err()
+            .expect("eksik project id reddedilmeli")
+            .to_string();
+        assert!(err.contains("INFISICAL_PROJECT_ID eksik"), "{err}");
+
+        for invalid in [
+            "",
+            " ",
+            "project id",
+            "-project",
+            "project\nid",
+            "replace-with-your-project-id",
+        ] {
+            let mut values = base_env();
+            values.insert("INFISICAL_PROJECT_ID".to_owned(), invalid.to_owned());
+            assert!(parse(&values).is_err(), "{invalid:?} reddedilmeli");
+        }
     }
 
     #[test]

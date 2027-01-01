@@ -6,7 +6,7 @@ Infisical'daki secret'lari kullanarak bir sunucudaki Docker Compose projesini g�
 
 1. `Authorization: Bearer <secret>` başlığını doğrular.
 2. İstekteki Universal Auth bilgileriyle Infisical'a giriş yapar.
-3. `infisical run --env=<ortam> --path=<yol> -- docker compose up -d --pull always --remove-orphans` komutunu çalıştırır.
+3. `infisical run --projectId=<proje> --env=<ortam> --path=<yol> -- docker compose up -d --pull always --remove-orphans` komutunu çalıştırır.
 
 Aynı anda yalnızca bir deploy çalışır. Secret, komut satırı argümanı olarak alt süreçlere verilmez.
 
@@ -26,6 +26,7 @@ Tüm ayarlar çalışma zamanında ortam değişkenleriyle verilir; imaja veya b
 | --- | --- | --- |
 | `DEPLOY_WEBHOOK_SECRET` | **zorunlu** | Webhook Bearer token'ı. En az 16 karakter olmalı; boşluk/kontrol karakteri içermemeli. Rastgele hex önerilir. |
 | `DEPLOY_APP_DIR` | `/opt/app` | Hedef Compose projesinin dizini. Mutlak yol olmalı ve dizin mevcut olmalı. |
+| `INFISICAL_PROJECT_ID` | **zorunlu** | Infisical proje kimliği (`--projectId`). Machine identity (Universal Auth) kullanıldığında `infisical run` bu değeri ister; Dashboard → proje → Settings → General bölümünden alınır. |
 | `INFISICAL_PATH` | `/` | `infisical run --path=...` değeri. `/` ile başlamalı. |
 | `DEPLOY_DEFAULT_ENV` | `prod` | İstekte `env` alanı yoksa kullanılacak Infisical ortamı. |
 | `WEBHOOK_PATH` | `/v1/update` | Webhook endpoint yolu. |
@@ -49,6 +50,7 @@ Bu değişkenler `compose.yaml` tarafından `.env` dosyasından okunur.
 | `DEPLOY_APP_DIR` | `/opt/app` | Host'taki hedef dizin. Container içinde de aynı yola bağlanır. |
 | `DEPLOY_AGENT_IMAGE` | `ghcr.io/theunal/infisical-deploy-webhook:latest` | Kullanılacak imaj. Docker Hub için `<kullanici>/infisical-deploy-webhook:<sürüm>` kullanın. Üretimde sürüm etiketi sabitleyin. |
 | `DEPLOY_DOCKER_SOCKET` | `/var/run/docker.sock` | Host'taki Docker soketinin yolu. Container içinde her zaman `/var/run/docker.sock` olur. |
+| `INFISICAL_PROJECT_ID` | **zorunlu** | Ajana aktarılır. |
 | `INFISICAL_PATH` | `/` | Ajana aktarılır. |
 | `DEPLOY_DEFAULT_ENV` | `prod` | Ajana aktarılır. |
 | `WEBHOOK_PATH` | `/v1/update` | Ajana aktarılır. |

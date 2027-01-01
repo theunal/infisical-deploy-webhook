@@ -24,6 +24,7 @@ use crate::config::{valid_env, Config};
 struct AppState {
     expected_auth: String,
     app_dir: PathBuf,
+    infisical_project_id: String,
     infisical_path: String,
     default_env: String,
     deploy_timeout: Duration,
@@ -39,6 +40,7 @@ impl AppState {
         Self {
             expected_auth: format!("Bearer {}", config.webhook_secret),
             app_dir: config.app_dir.clone(),
+            infisical_project_id: config.infisical_project_id.clone(),
             infisical_path: config.infisical_path.clone(),
             default_env: config.default_env.clone(),
             deploy_timeout: config.deploy_timeout,
@@ -205,6 +207,7 @@ async fn deploy(p: &DeployPayload, env_name: &str, state: &AppState) -> Result<(
     // Shell yok: her arguman ayri ayri verilir.
     let status = Command::new("infisical")
         .arg("run")
+        .arg(format!("--projectId={}", state.infisical_project_id))
         .arg(format!("--env={env_name}"))
         .arg(format!("--path={}", state.infisical_path))
         .args(["--", "docker", "compose", "up", "-d"])
