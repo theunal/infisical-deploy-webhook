@@ -5,10 +5,10 @@ Infisical'daki secret'lari kullanarak bir sunucudaki Docker Compose projesini g�
 İstek geldiğinde ajan sırasıyla:
 
 1. `Authorization: Bearer <secret>` başlığını doğrular.
-2. İstekteki Universal Auth bilgileriyle Infisical'a giriş yapar.
+2. Sunucudaki yapılandırmadan (`/etc/deploy-agent/agent.env`) okunan Universal Auth bilgileriyle Infisical'a giriş yapar.
 3. `infisical run --projectId=<proje> --env=<ortam> --path=<yol> -- docker compose up -d --pull always --remove-orphans` komutunu çalıştırır.
 
-Aynı anda yalnızca bir deploy çalışır. Secret, komut satırı argümanı olarak alt süreçlere verilmez.
+Aynı anda yalnızca bir deploy çalışır. Webhook gövdesinde yalnızca isteğe bağlı `env` alanı bulunur; Infisical client bilgileri ve webhook anahtarı komut satırı argümanı olarak alt süreçlere verilmez.
 
 ## Kurulum Seçenekleri
 
@@ -27,6 +27,8 @@ Tüm ayarlar çalışma zamanında ortam değişkenleriyle verilir; imaja veya b
 | `DEPLOY_WEBHOOK_SECRET` | **zorunlu** | Webhook Bearer token'ı. En az 16 karakter olmalı; boşluk/kontrol karakteri içermemeli. Rastgele hex önerilir. |
 | `DEPLOY_APP_DIR` | `/opt/app` | Hedef Compose projesinin dizini. Mutlak yol olmalı ve dizin mevcut olmalı. |
 | `INFISICAL_PROJECT_ID` | **zorunlu** | Infisical proje kimliği (`--projectId`). Machine identity (Universal Auth) kullanıldığında `infisical run` bu değeri ister; Dashboard → proje → Settings → General bölümünden alınır. |
+| `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` | **zorunlu** | Universal Auth machine identity Client ID. Sunucudaki `agent.env` içinde tutulur; istek gövdesine konmaz. |
+| `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET` | **zorunlu** | Universal Auth machine identity Client Secret. Sunucudaki `agent.env` içinde (`root:root`, `0600`) tutulur; istek gövdesine konmaz. |
 | `INFISICAL_PATH` | `/` | `infisical run --path=...` değeri. `/` ile başlamalı. |
 | `DEPLOY_DEFAULT_ENV` | `prod` | İstekte `env` alanı yoksa kullanılacak Infisical ortamı. |
 | `WEBHOOK_PATH` | `/v1/update` | Webhook endpoint yolu. |
@@ -51,6 +53,8 @@ Bu değişkenler `compose.yaml` tarafından `.env` dosyasından okunur.
 | `DEPLOY_AGENT_IMAGE` | `ghcr.io/theunal/infisical-deploy-webhook:latest` | Kullanılacak imaj. Docker Hub için `<kullanici>/infisical-deploy-webhook:<sürüm>` kullanın. Üretimde sürüm etiketi sabitleyin. |
 | `DEPLOY_DOCKER_SOCKET` | `/var/run/docker.sock` | Host'taki Docker soketinin yolu. Container içinde her zaman `/var/run/docker.sock` olur. |
 | `INFISICAL_PROJECT_ID` | **zorunlu** | Ajana aktarılır. |
+| `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` | **zorunlu** | Ajana aktarılır. |
+| `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET` | **zorunlu** | Ajana aktarılır. |
 | `INFISICAL_PATH` | `/` | Ajana aktarılır. |
 | `DEPLOY_DEFAULT_ENV` | `prod` | Ajana aktarılır. |
 | `WEBHOOK_PATH` | `/v1/update` | Ajana aktarılır. |
@@ -76,9 +80,14 @@ Kurulum dosyaları repodaki `compose.yaml` ve `.env.example` dosyalarıdır:
 
 ```bash
 cp .env.example .env
-# .env içinde DEPLOY_WEBHOOK_SECRET, DEPLOY_APP_DIR ve DEPLOY_PORT değerlerini düzenleyin.
+chmod 600 .env
+# .env içinde DEPLOY_WEBHOOK_SECRET, DEPLOY_APP_DIR, DEPLOY_PORT,
+# INFISICAL_PROJECT_ID, INFISICAL_UNIVERSAL_AUTH_CLIENT_ID ve
+# INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET değerlerini düzenleyin.
 # Secret üretmek için: openssl rand -hex 32
 ```
+
+Not: Compose modunda bu değerler container ortam değişkeni olarak geçer ve `docker inspect` ile görülebilir; mümkünse systemd + `root:root 0600` `/etc/deploy-agent/agent.env` kurulumunu tercih edin.
 
 `DEPLOY_APP_DIR` altında hedef projenin `compose.yaml` veya `docker-compose.yml` dosyası bulunmalıdır. Örneğin `/opt/app/compose.yaml`.
 
@@ -145,6 +154,8 @@ Kurulum ayarlarını komutun başında ortam değişkeni olarak verebilirsiniz:
 | `DEPLOY_APP_DIR` | Compose projesinin bulunduğu mutlak dizin. Belirtilirse dizin yoksa oluşturulur ve `agent.env` içine yazılır. | `/opt/app` |
 | `INSTALL_DIR` | `deploy-agent` binary'sinin kurulacağı mutlak dizin. Systemd unit'indeki `ExecStart` buna göre güncellenir. | `/usr/local/bin` |
 | `DEPLOY_WEBHOOK_SECRET` | Webhook Bearer anahtarı (en az 16 karakter; harf, rakam ve `._~+/=-`). Belirtilmezse ilk kurulumda rastgele 64 karakter üretilir, güncellemede mevcut değer korunur. | Rastgele |
+| `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` | Infisical machine identity Client ID'si. Verilirse `agent.env` içine yazılır, ekrana basılmaz. | Placeholder |
+| `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET` | Infisical machine identity Client Secret'ı. Verilirse `agent.env` içine yazılır, ekrana basılmaz. | Placeholder |
 | `INFISICAL_VERSION` | Infisical CLI eksikse kurulacak sürüm (örnek `0.46.5` veya `v0.46.5`). | `latest` |
 | `PLATFORM` | Mimariyi zorlar (`amd64` veya `arm64`). | Otomatik (`uname -m`) |
 
@@ -181,7 +192,7 @@ curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/ma
 
 Mevcut kurulum algılanırsa script güncelleme yapar:
 
-- `/etc/deploy-agent/agent.env` dosyası korunur. Yalnızca `PORT`, `DEPLOY_APP_DIR` veya `DEPLOY_WEBHOOK_SECRET` açıkça verilmişse ilgili değer güncellenir.
+- `/etc/deploy-agent/agent.env` dosyası korunur. Yalnızca `PORT`, `DEPLOY_APP_DIR`, `DEPLOY_WEBHOOK_SECRET`, `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` veya `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET` açıkça verilmişse ilgili değer güncellenir.
 - Binary ve systemd unit dosyaları yenilenir.
 - `INSTALL_DIR` verilmemişse mevcut `ExecStart` dizini korunur.
 - `PORT` verilmemişse mevcut port (`agent.env` ve socket unit'i) korunur.
@@ -297,7 +308,8 @@ Socket modunda düşük port kullanmayın; ters proxy tercih edin.
 
 ### systemd güvenlik notları
 
-- `agent.env` dosyası `root:root` ve `0600` izinlerle tutulur.
+- `agent.env` dosyası `root:root` ve `0600` izinlerle tutulur; Infisical client ID/secret ve project ID bu dosyada saklanır, webhook gövdesine veya GitHub'a konmaz.
+- Kurulum scripti `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` / `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET` değerlerini ortamdan alırsa `agent.env` içine yazar ve asla ekrana basmaz. Elle eklemek için `sudo nano /etc/deploy-agent/agent.env` kullanın.
 - Servis `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true` ve `PrivateTmp=true` gibi sıkılaştırmalarla çalışır.
 - Infisical CLI'ın oturum/önbellek dosyaları için `HOME=/var/lib/deploy-agent` kullanılır. Private registry kimlik bilgileri kullanılacaksa Docker config dosyası `/var/lib/deploy-agent/.docker/config.json` altına konabilir.
 - Docker socket erişimi `docker` grubu üzerinden verilir; bu da host üzerinde root yetkisine eşdeğerdir.
@@ -349,16 +361,29 @@ sudo ./scripts/uninstall.sh --yes
 curl -X POST "http://127.0.0.1:8000/v1/update" \
   -H "Authorization: Bearer ${DEPLOY_WEBHOOK_SECRET}" \
   -H "Content-Type: application/json" \
-  -d '{
-    "client_id": "<universal-auth-client-id>",
-    "client_secret": "<universal-auth-client-secret>",
-    "env": "prod"
-  }'
+  -d '{"env":"prod"}'
 ```
 
-- `env` alanı isteğe bağlıdır; gönderilmezse `DEPLOY_DEFAULT_ENV` kullanılır.
+- Gövde opsiyoneldir: boş gövde veya `{}` gönderilirse `DEPLOY_DEFAULT_ENV` kullanılır.
+- `{"env":"<ortam>"}` yalnızca ortamı belirtir; Infisical client bilgileri istekte gönderilmez, sunucudaki `agent.env` dosyasından okunur.
+- Bilinmeyen alan içeren gövde (ör. eski `client_id`/`client_secret` alanları) `422 Invalid payload` ile reddedilir.
 - `WEBHOOK_PATH` değiştirildiyse URL de buna göre değişir.
 - İstek, deploy tamamlanana kadar açık kalır ve sonucu döner.
+
+### GitHub Actions örneği
+
+GitHub tarafında yalnızca webhook anahtarı secret olarak tutulur; Infisical kimlik bilgileri GitHub'a konmaz:
+
+```yaml
+- name: Deploy tetikle
+  env:
+    DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}
+  run: |
+    curl -fsS -X POST "https://sunucu-adresiniz.com/v1/update" \
+      -H "Authorization: Bearer ${DEPLOY_WEBHOOK_SECRET}" \
+      -H "Content-Type: application/json" \
+      -d '{"env":"prod"}'
+```
 
 | Durum | Yanıt | Anlam |
 | --- | --- | --- |

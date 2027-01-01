@@ -35,6 +35,8 @@ pub struct Config {
     pub webhook_secret: String,
     pub app_dir: PathBuf,
     pub infisical_project_id: String,
+    pub infisical_client_id: String,
+    pub infisical_client_secret: String,
     pub infisical_path: String,
     pub default_env: String,
     pub webhook_path: String,
@@ -73,6 +75,19 @@ impl Config {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| ConfigError::new("INFISICAL_PROJECT_ID eksik"))?;
         validate_project_id(&infisical_project_id)?;
+
+        let infisical_client_id = lookup("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID")?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| ConfigError::new("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID eksik"))?;
+        validate_credential("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", &infisical_client_id)?;
+
+        let infisical_client_secret = lookup("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET")?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| ConfigError::new("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET eksik"))?;
+        validate_credential(
+            "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET",
+            &infisical_client_secret,
+        )?;
 
         let infisical_path =
             lookup("INFISICAL_PATH")?.unwrap_or_else(|| DEFAULT_INFISICAL_PATH.to_owned());
@@ -142,6 +157,8 @@ impl Config {
             webhook_secret,
             app_dir,
             infisical_project_id,
+            infisical_client_id,
+            infisical_client_secret,
             infisical_path,
             default_env,
             webhook_path,
@@ -205,7 +222,7 @@ pub fn valid_env(s: &str) -> bool {
 
 fn validate_project_id(value: &str) -> Result<(), ConfigError> {
     let valid = !value.is_empty()
-        && value != "replace-with-your-project-id"
+        && !value.starts_with("replace-with-")
         && value.len() <= 128
         && !value.starts_with('-')
         && !value.chars().any(|c| c.is_whitespace() || c.is_control());
@@ -213,6 +230,18 @@ fn validate_project_id(value: &str) -> Result<(), ConfigError> {
         return Err(ConfigError::new(format!(
             "INFISICAL_PROJECT_ID gecersiz: {value:?}"
         )));
+    }
+    Ok(())
+}
+
+/// Kimlik bilgisi degerini dogrular; hata mesajinda degeri asla yazmaz.
+fn validate_credential(name: &str, value: &str) -> Result<(), ConfigError> {
+    let valid = !value.is_empty()
+        && !value.starts_with("replace-with-")
+        && value.len() <= 512
+        && !value.chars().any(|c| c.is_whitespace() || c.is_control());
+    if !valid {
+        return Err(ConfigError::new(format!("{name} gecersiz")));
     }
     Ok(())
 }
@@ -276,6 +305,14 @@ mod tests {
                 "INFISICAL_PROJECT_ID".to_owned(),
                 "project-0123456789".to_owned(),
             ),
+            (
+                "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID".to_owned(),
+                "client-id-0123456789".to_owned(),
+            ),
+            (
+                "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET".to_owned(),
+                "client-secret-0123456789".to_owned(),
+            ),
         ])
     }
 
@@ -289,6 +326,8 @@ mod tests {
 
         assert_eq!(config.app_dir, PathBuf::from(current_dir()));
         assert_eq!(config.infisical_project_id, "project-0123456789");
+        assert_eq!(config.infisical_client_id, "client-id-0123456789");
+        assert_eq!(config.infisical_client_secret, "client-secret-0123456789");
         assert_eq!(config.infisical_path, "/");
         assert_eq!(config.default_env, "prod");
         assert_eq!(config.webhook_path, "/v1/update");
@@ -307,6 +346,14 @@ mod tests {
             "INFISICAL_PROJECT_ID".to_owned(),
             "project-override".to_owned(),
         );
+        values.insert(
+            "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID".to_owned(),
+            "client-id-override".to_owned(),
+        );
+        values.insert(
+            "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET".to_owned(),
+            "client-secret-override".to_owned(),
+        );
         values.insert("INFISICAL_PATH".to_owned(), "/backend/prod".to_owned());
         values.insert("DEPLOY_DEFAULT_ENV".to_owned(), "staging".to_owned());
         values.insert("WEBHOOK_PATH".to_owned(), "/hooks/deploy".to_owned());
@@ -319,6 +366,8 @@ mod tests {
         let config = parse(&values).expect("valid config");
 
         assert_eq!(config.infisical_project_id, "project-override");
+        assert_eq!(config.infisical_client_id, "client-id-override");
+        assert_eq!(config.infisical_client_secret, "client-secret-override");
         assert_eq!(config.infisical_path, "/backend/prod");
         assert_eq!(config.default_env, "staging");
         assert_eq!(config.webhook_path, "/hooks/deploy");
@@ -392,6 +441,70 @@ mod tests {
             let mut values = base_env();
             values.insert("INFISICAL_PROJECT_ID".to_owned(), invalid.to_owned());
             assert!(parse(&values).is_err(), "{invalid:?} reddedilmeli");
+        }
+    }
+
+    #[test]
+    fn missing_or_invalid_client_credentials_are_rejected() {
+        let mut values = base_env();
+        values.remove("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID");
+        let err = parse(&values)
+            .err()
+            .expect("eksik client id reddedilmeli")
+            .to_string();
+        assert!(
+            err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID eksik"),
+            "{err}"
+        );
+
+        let mut values = base_env();
+        values.remove("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET");
+        let err = parse(&values)
+            .err()
+            .expect("eksik client secret reddedilmeli")
+            .to_string();
+        assert!(
+            err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET eksik"),
+            "{err}"
+        );
+
+        let mut values = base_env();
+        values.insert(
+            "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET".to_owned(),
+            String::new(),
+        );
+        let err = parse(&values)
+            .err()
+            .expect("bos client secret reddedilmeli")
+            .to_string();
+        assert!(
+            err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET eksik"),
+            "{err}"
+        );
+
+        for invalid in [
+            " ",
+            "secret with space",
+            "secret\nnewline",
+            "replace-with-your-client-secret",
+        ] {
+            let mut values = base_env();
+            values.insert(
+                "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET".to_owned(),
+                invalid.to_owned(),
+            );
+            let err = parse(&values)
+                .err()
+                .expect("gecersiz client secret reddedilmeli")
+                .to_string();
+            assert!(
+                err.contains("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET gecersiz"),
+                "{err}"
+            );
+            assert!(
+                !err.contains("secret with space"),
+                "hata degeri sizdirmamali: {err}"
+            );
         }
     }
 

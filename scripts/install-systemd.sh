@@ -34,6 +34,8 @@ PORT="${PORT:-}"
 DEPLOY_APP_DIR="${DEPLOY_APP_DIR:-}"
 INSTALL_DIR="${INSTALL_DIR:-}"
 DEPLOY_WEBHOOK_SECRET="${DEPLOY_WEBHOOK_SECRET:-}"
+INFISICAL_UNIVERSAL_AUTH_CLIENT_ID="${INFISICAL_UNIVERSAL_AUTH_CLIENT_ID:-}"
+INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET="${INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET:-}"
 
 usage() {
     cat <<'EOF'
@@ -62,6 +64,10 @@ Environment variables:
                     allowed: letters, digits and ._~+/=-). Default: a random
                     64-hex secret on first install; an existing value is kept
                     on update unless this variable is provided.
+  INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=ID
+  INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=SECRET
+                    Infisical machine identity credentials. Written to
+                    agent.env only when provided; never printed.
   INFISICAL_VERSION=TAG  Infisical CLI release to install when the CLI is
                     missing (default: latest; for example 0.46.5 or v0.46.5).
 
@@ -220,6 +226,15 @@ validate_webhook_secret() {
     esac
 }
 
+validate_infisical_credential() {
+    name=$1
+    value=$2
+    case "$value" in
+        replace-with-*) die "$name is still the placeholder value." ;;
+        *[!A-Za-z0-9._~+/=-]*) die "$name contains invalid characters. Allowed: letters, digits and ._~+/=-." ;;
+    esac
+}
+
 # Isaret dosyasina olusturulan kullanici/grup kimligini yazar; uninstall
 # ayni isimle sonradan baska bir kullanici olusturulduysa silmez.
 write_marker() {
@@ -359,6 +374,12 @@ if [ -n "$INSTALL_DIR" ]; then
 fi
 if [ -n "$DEPLOY_WEBHOOK_SECRET" ]; then
     validate_webhook_secret "$DEPLOY_WEBHOOK_SECRET"
+fi
+if [ -n "$INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" ]; then
+    validate_infisical_credential "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" "$INFISICAL_UNIVERSAL_AUTH_CLIENT_ID"
+fi
+if [ -n "$INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" ]; then
+    validate_infisical_credential "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" "$INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET"
 fi
 
 if [ -z "$BIN" ]; then
@@ -531,6 +552,12 @@ if [ ! -f "$ENV_FILE" ]; then
     if [ -n "$DEPLOY_APP_DIR" ]; then
         set_env_value "DEPLOY_APP_DIR" "$DEPLOY_APP_DIR" "$tmp_file"
     fi
+    if [ -n "$INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" ]; then
+        set_env_value "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" "$INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" "$tmp_file"
+    fi
+    if [ -n "$INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" ]; then
+        set_env_value "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" "$INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" "$tmp_file"
+    fi
     chmod 0600 "$tmp_file"
     chown root:root "$tmp_file"
     mv "$tmp_file" "$ENV_FILE"
@@ -549,6 +576,15 @@ else
     fi
     if [ -n "$DEPLOY_APP_DIR" ]; then
         set_env_value "DEPLOY_APP_DIR" "$DEPLOY_APP_DIR" "$ENV_FILE"
+    fi
+    if [ -n "$INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" ] || [ -n "$INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" ]; then
+        if [ -n "$INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" ]; then
+            set_env_value "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" "$INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" "$ENV_FILE"
+        fi
+        if [ -n "$INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" ]; then
+            set_env_value "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" "$INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" "$ENV_FILE"
+        fi
+        step "Infisical client credentials updated in ${ENV_FILE}"
     fi
     step "Existing configuration preserved: ${ENV_FILE}"
 fi

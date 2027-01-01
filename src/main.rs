@@ -25,6 +25,8 @@ struct AppState {
     expected_auth: String,
     app_dir: PathBuf,
     infisical_project_id: String,
+    infisical_client_id: String,
+    infisical_client_secret: String,
     infisical_path: String,
     default_env: String,
     deploy_timeout: Duration,
@@ -41,6 +43,8 @@ impl AppState {
             expected_auth: format!("Bearer {}", config.webhook_secret),
             app_dir: config.app_dir.clone(),
             infisical_project_id: config.infisical_project_id.clone(),
+            infisical_client_id: config.infisical_client_id.clone(),
+            infisical_client_secret: config.infisical_client_secret.clone(),
             infisical_path: config.infisical_path.clone(),
             default_env: config.default_env.clone(),
             deploy_timeout: config.deploy_timeout,
@@ -53,10 +57,16 @@ impl AppState {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DeployPayload {
-    client_id: String,
-    client_secret: String,
     env: Option<String>,
+}
+
+fn parse_deploy_payload(body: &[u8]) -> Result<DeployPayload, ()> {
+    if body.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(DeployPayload { env: None });
+    }
+    serde_json::from_slice::<DeployPayload>(body).map_err(|_| ())
 }
 
 type Reply = (StatusCode, Json<Value>);
@@ -142,7 +152,7 @@ async fn trigger_update(State(state): State<Arc<AppState>>, request: Request) ->
         }
     };
 
-    let Ok(payload) = serde_json::from_slice::<DeployPayload>(&body) else {
+    let Ok(payload) = parse_deploy_payload(&body) else {
         return reply(
             StatusCode::UNPROCESSABLE_ENTITY,
             "detail",
@@ -165,15 +175,11 @@ async fn trigger_update(State(state): State<Arc<AppState>>, request: Request) ->
     let task_state = state.clone();
     let task = tokio::spawn(async move {
         let _guard = guard;
-        let result = match timeout(
-            task_state.deploy_timeout,
-            deploy(&payload, &deploy_env, &task_state),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err("deploy timed out".to_string()),
-        };
+        let result =
+            match timeout(task_state.deploy_timeout, deploy(&deploy_env, &task_state)).await {
+                Ok(result) => result,
+                Err(_) => Err("deploy timed out".to_string()),
+            };
         if let Err(e) = &result {
             eprintln!("deploy failed: {e}");
         }
@@ -187,12 +193,18 @@ async fn trigger_update(State(state): State<Arc<AppState>>, request: Request) ->
     }
 }
 
-async fn deploy(p: &DeployPayload, env_name: &str, state: &AppState) -> Result<(), String> {
+async fn deploy(env_name: &str, state: &AppState) -> Result<(), String> {
     // Secret arguman olarak degil env ile gecer (ps ciktisinda gorunmez).
     let login = Command::new("infisical")
         .args(["login", "--method=universal-auth", "--silent", "--plain"])
-        .env("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", &p.client_id)
-        .env("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", &p.client_secret)
+        .env(
+            "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID",
+            &state.infisical_client_id,
+        )
+        .env(
+            "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET",
+            &state.infisical_client_secret,
+        )
         .env_remove("INFISICAL_TOKEN")
         .env_remove("DEPLOY_WEBHOOK_SECRET")
         .kill_on_drop(true)
@@ -214,6 +226,8 @@ async fn deploy(p: &DeployPayload, env_name: &str, state: &AppState) -> Result<(
         .args(["--pull", "always", "--remove-orphans"])
         .current_dir(&state.app_dir)
         .env("INFISICAL_TOKEN", token)
+        .env_remove("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID")
+        .env_remove("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET")
         .env_remove("DEPLOY_WEBHOOK_SECRET")
         .kill_on_drop(true)
         .status()
@@ -358,5 +372,24 @@ mod tests {
         let body = Body::new(PendingBody);
         let result = read_limited_body(body, 10, Duration::from_millis(20)).await;
         assert!(matches!(result, Err(BodyReadError::Timeout)));
+    }
+
+    #[test]
+    fn empty_or_env_only_payload_is_accepted() {
+        assert_eq!(parse_deploy_payload(b"").unwrap().env, None);
+        assert_eq!(parse_deploy_payload(b"  \n").unwrap().env, None);
+        assert_eq!(parse_deploy_payload(b"{}").unwrap().env, None);
+        assert_eq!(
+            parse_deploy_payload(br#"{"env":"prod"}"#).unwrap().env,
+            Some("prod".to_owned())
+        );
+    }
+
+    #[test]
+    fn legacy_or_unknown_payload_fields_are_rejected() {
+        assert!(parse_deploy_payload(br#"{"client_id":"a","client_secret":"b"}"#).is_err());
+        assert!(parse_deploy_payload(br#"{"env":"prod","client_id":"a"}"#).is_err());
+        assert!(parse_deploy_payload(br#"{"env":"prod","extra":1}"#).is_err());
+        assert!(parse_deploy_payload(b"not json").is_err());
     }
 }

@@ -30,6 +30,8 @@ PORT="${PORT:-}"
 DEPLOY_APP_DIR="${DEPLOY_APP_DIR:-}"
 INSTALL_DIR="${INSTALL_DIR:-}"
 DEPLOY_WEBHOOK_SECRET="${DEPLOY_WEBHOOK_SECRET:-}"
+INFISICAL_UNIVERSAL_AUTH_CLIENT_ID="${INFISICAL_UNIVERSAL_AUTH_CLIENT_ID:-}"
+INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET="${INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET:-}"
 
 usage() {
     cat <<EOF
@@ -63,6 +65,11 @@ Environment variables:
                          allowed: letters, digits and ._~+/=-). Default: a
                          random 64-hex secret on first install; an existing
                          value is kept on update unless this variable is set.
+  INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=ID
+  INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=SECRET
+                         Infisical machine identity credentials. Written to
+                         /etc/deploy-agent/agent.env only when provided;
+                         never printed.
 
 When updating, existing settings are preserved unless the corresponding
 environment variable is provided.
@@ -380,6 +387,8 @@ else
 fi
 PORT="$PORT" DEPLOY_APP_DIR="$DEPLOY_APP_DIR" INSTALL_DIR="$INSTALL_DIR" \
     DEPLOY_WEBHOOK_SECRET="$DEPLOY_WEBHOOK_SECRET" \
+    INFISICAL_UNIVERSAL_AUTH_CLIENT_ID="$INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" \
+    INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET="$INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" \
     sh "$TMP_DIR/extract/scripts/install-systemd.sh" --bin "$TMP_DIR/extract/deploy-agent" < /dev/null
 
 print_summary() {
@@ -417,6 +426,26 @@ if [ -n "$app_dir" ]; then
         warn "Warning: the deploy-agent user cannot enter or read DEPLOY_APP_DIR (${app_dir}); service was not enabled or started."
         hint "Fix ownership: sudo chown -R deploy-agent:deploy-agent ${app_dir}"
         hint "Then start it with: sudo systemctl enable --now deploy-agent.service"
+    fi
+fi
+if [ "$can_start" -eq 1 ]; then
+    project_id=$(sed -n 's/^[[:space:]]*INFISICAL_PROJECT_ID=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'")
+    client_id=$(sed -n 's/^[[:space:]]*INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'")
+    client_secret=$(sed -n 's/^[[:space:]]*INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'")
+    if [ -z "$project_id" ] || [ "$project_id" = "replace-with-your-project-id" ]; then
+        can_start=0
+        warn "Warning: INFISICAL_PROJECT_ID is missing or still the placeholder in ${ENV_FILE}; service was not enabled or started."
+        hint "Set it to the project ID from Infisical (Settings > General), then start the service."
+    fi
+    if [ -z "$client_id" ] || [ "$client_id" = "replace-with-your-client-id" ]; then
+        can_start=0
+        warn "Warning: INFISICAL_UNIVERSAL_AUTH_CLIENT_ID is missing or still the placeholder in ${ENV_FILE}; service was not enabled or started."
+        hint "Add the machine identity credentials to ${ENV_FILE}, then start the service."
+    fi
+    if [ -z "$client_secret" ] || [ "$client_secret" = "replace-with-your-client-secret" ]; then
+        can_start=0
+        warn "Warning: INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET is missing or still the placeholder in ${ENV_FILE}; service was not enabled or started."
+        hint "Add the machine identity credentials to ${ENV_FILE}, then start the service."
     fi
 fi
 if [ "$can_start" -eq 0 ]; then
