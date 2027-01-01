@@ -251,7 +251,21 @@ deploy_agent_can_use_dir() {
     fi
 }
 
-# DEPLOY_APP_DIR sorunlarini raporlar; 0 disi donus varsa dizin kullanilamaz.
+# Eski kurulumlarda DEPLOY_APP_DIR root:root 0700 kalmis olabilir. Once ACL
+# ile yalnizca deploy-agent'a okuma/gecis izni vermeyi dener, olmazsa
+# sahipligi devreder.
+fix_deploy_app_dir_permissions() {
+    _fda_dir=$1
+    if command -v setfacl >/dev/null 2>&1; then
+        if setfacl -R -m u:deploy-agent:rX -- "$_fda_dir" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    chown -R deploy-agent:deploy-agent "$_fda_dir" >/dev/null 2>&1
+}
+
+# DEPLOY_APP_DIR sorunlarini raporlar ve erisim sorununu duzeltmeyi dener;
+# 0 disi donus varsa dizin hala kullanilamaz.
 check_deploy_app_dir() {
     _cad_dir=$1
     if [ -z "$_cad_dir" ]; then
@@ -269,14 +283,19 @@ check_deploy_app_dir() {
         return 1
     fi
     if ! deploy_agent_can_use_dir "$_cad_dir"; then
-        warn "The deploy-agent user cannot enter or read DEPLOY_APP_DIR (${_cad_dir}); deploys will fail with: infisical run: Permission denied (os error 13)."
-        hint "   Fix ownership: sudo chown -R deploy-agent:deploy-agent ${_cad_dir}"
-        hint "   Or grant read/traverse access (directories need r-x, files r) to the deploy-agent user/group."
-        if command -v namei >/dev/null 2>&1; then
-            hint "   Path permissions:"
-            namei -l "$_cad_dir" | sed 's/^/     /'
+        warn "The deploy-agent user cannot enter or read DEPLOY_APP_DIR (${_cad_dir}); attempting to fix permissions..."
+        if fix_deploy_app_dir_permissions "$_cad_dir" && deploy_agent_can_use_dir "$_cad_dir"; then
+            success "Fixed DEPLOY_APP_DIR access for deploy-agent: ${_cad_dir}"
+        else
+            warn "Could not grant deploy-agent access to DEPLOY_APP_DIR (${_cad_dir}); deploys would fail with: infisical run: Permission denied (os error 13)."
+            hint "   Fix ownership: sudo chown -R deploy-agent:deploy-agent ${_cad_dir}"
+            hint "   Or grant read/traverse access (directories need r-x, files r) to the deploy-agent user/group."
+            if command -v namei >/dev/null 2>&1; then
+                hint "   Path permissions:"
+                namei -l "$_cad_dir" | sed 's/^/     /'
+            fi
+            return 1
         fi
-        return 1
     fi
     return 0
 }

@@ -308,7 +308,7 @@ Socket modunda düşük port kullanmayın; ters proxy tercih edin.
   namei -l /opt/app   # kendi DEPLOY_APP_DIR değerinizi yazın
   sudo -u deploy-agent sh -c 'cd /opt/app && ls -A >/dev/null'
   ```
-  Düzeltmek için dizinin sahipliğini servis kullanıcısına verin: `sudo chown -R deploy-agent:deploy-agent /opt/app` ve ardından `sudo systemctl restart deploy-agent.service` çalıştırın. `DEPLOY_APP_DIR` `/root`, `/home` veya `/run/user` altındaysa `ProtectHome=true` nedeniyle erişilemez; projeyi `/opt/app` gibi bir yola taşıyın (veya `sudo systemctl edit deploy-agent.service` ile `[Service]` altında `ProtectHome=false` ekleyin).
+  Kurulum/güncelleme scripti eski kurulumlarda `DEPLOY_APP_DIR` erişilemiyorsa bunu otomatik düzeltmeyi dener (`setfacl` varsa yalnızca `deploy-agent` için `rX` ACL'i, yoksa dizin sahipliğini `deploy-agent:deploy-agent` yapar); yine erişilemezse uyarıp servisi başlatmaz. Elle düzeltmek için: `sudo chown -R deploy-agent:deploy-agent /opt/app` ve ardından `sudo systemctl restart deploy-agent.service`. `DEPLOY_APP_DIR` `/root`, `/home` veya `/run/user` altındaysa `ProtectHome=true` nedeniyle erişilemez; projeyi `/opt/app` gibi bir yola taşıyın (veya `sudo systemctl edit deploy-agent.service` ile `[Service]` altında `ProtectHome=false` ekleyin).
 
 ### Kaldırma
 
