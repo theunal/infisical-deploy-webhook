@@ -220,6 +220,67 @@ validate_webhook_secret() {
     esac
 }
 
+# Isaret dosyasina olusturulan kullanici/grup kimligini yazar; uninstall
+# ayni isimle sonradan baska bir kullanici olusturulduysa silmez.
+write_marker() {
+    printf '%s\n' "$2" > "$1"
+    chown root:root "$1"
+    chmod 0600 "$1"
+}
+
+# Unit dosyasindaki ProtectHome=true bu dizinleri servis icin erisilemez yapar.
+is_under_protected_home() {
+    case "$1" in
+        /root | /root/* | /home | /home/* | /run/user | /run/user/*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# deploy-agent kullanicisinin dizine girip icerigini okuyabildigini dogrular.
+deploy_agent_can_use_dir() {
+    _dad_dir=$1
+    _dad_quoted=$(printf "'%s'" "$(printf '%s' "$_dad_dir" | sed "s/'/'\\\\''/g")")
+    _dad_cmd="cd -- ${_dad_quoted} && ls -A -- ${_dad_quoted} >/dev/null 2>&1"
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u deploy-agent -- sh -c "$_dad_cmd" >/dev/null 2>&1
+    elif command -v su >/dev/null 2>&1; then
+        su -s /bin/sh deploy-agent -c "$_dad_cmd" >/dev/null 2>&1
+    else
+        # Kontrol araci yoksa scripti engelleme.
+        return 0
+    fi
+}
+
+# DEPLOY_APP_DIR sorunlarini raporlar; 0 disi donus varsa dizin kullanilamaz.
+check_deploy_app_dir() {
+    _cad_dir=$1
+    if [ -z "$_cad_dir" ]; then
+        return 0
+    fi
+    if is_under_protected_home "$_cad_dir"; then
+        warn "DEPLOY_APP_DIR (${_cad_dir}) is under /root, /home or /run/user; ProtectHome=true blocks it for the service."
+        hint "   Move the project outside those directories (for example /opt/app), update /etc/deploy-agent/agent.env,"
+        hint "   or relax the unit with: sudo systemctl edit deploy-agent.service  ([Service] ProtectHome=false)"
+        return 1
+    fi
+    if [ ! -d "$_cad_dir" ]; then
+        warn "DEPLOY_APP_DIR (${_cad_dir}) was not found."
+        hint "   Edit /etc/deploy-agent/agent.env and create the directory with a compose.yaml inside it."
+        return 1
+    fi
+    if ! deploy_agent_can_use_dir "$_cad_dir"; then
+        warn "The deploy-agent user cannot enter or read DEPLOY_APP_DIR (${_cad_dir}); deploys will fail with: infisical run: Permission denied (os error 13)."
+        hint "   Fix ownership: sudo chown -R deploy-agent:deploy-agent ${_cad_dir}"
+        hint "   Or grant read/traverse access (directories need r-x, files r) to the deploy-agent user/group."
+        if command -v namei >/dev/null 2>&1; then
+            hint "   Path permissions:"
+            namei -l "$_cad_dir" | sed 's/^/     /'
+        fi
+        return 1
+    fi
+    return 0
+}
+
 set_env_value() {
     _sev_key=$1
     _sev_value=$2
@@ -372,13 +433,22 @@ else
     fi
 fi
 
-# Service user and group.
+# Service user and group. Kullanici/grup onceden var olabilir; uninstall
+# yalnizca bu script tarafindan olusturulanlari silsin diye isaret dosyasi
+# birakilir.
+install -d -m 0750 -o root -g root "$ENV_DIR"
+created_user_marker="$ENV_DIR/.created-user"
+created_group_marker="$ENV_DIR/.created-group"
 if ! getent group deploy-agent >/dev/null 2>&1; then
     groupadd --system deploy-agent
+    created_gid=$(getent group deploy-agent | sed -n 's/^[^:]*:[^:]*:\([^:]*\):.*/\1/p')
+    write_marker "$created_group_marker" "$created_gid"
 fi
 if ! id -u deploy-agent >/dev/null 2>&1; then
     useradd --system --gid deploy-agent --home-dir /var/lib/deploy-agent \
         --create-home --shell /usr/sbin/nologin deploy-agent
+    created_uid=$(id -u deploy-agent)
+    write_marker "$created_user_marker" "$created_uid"
 fi
 if ! id -nG deploy-agent | tr ' ' '\n' | grep -qx docker; then
     usermod -aG docker deploy-agent
@@ -423,7 +493,6 @@ rm -f "$socket_tmp"
 
 # Example and configuration file. Existing agent.env is never overwritten
 # unless a specific value is explicitly provided through the environment.
-install -d -m 0750 -o root -g root "$ENV_DIR"
 install -m 0640 -o root -g root "$ENV_EXAMPLE" "$ENV_DIR/agent.env.example"
 
 if [ ! -f "$ENV_FILE" ]; then
@@ -475,14 +544,18 @@ if [ -n "$DEPLOY_APP_DIR" ]; then
     fi
 fi
 
-systemctl daemon-reload
+effective_app_dir=$(sed -n 's/^[[:space:]]*DEPLOY_APP_DIR=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'")
+if ! check_deploy_app_dir "$effective_app_dir"; then
+    warn "Service files were installed, but fix DEPLOY_APP_DIR before starting the service."
+fi
 
-webhook_secret_value=$(sed -n 's/^DEPLOY_WEBHOOK_SECRET=//p' "$ENV_FILE" | tail -n 1)
+systemctl daemon-reload
 
 printf '\n'
 success "Installation complete."
-printf '%sWebhook secret: %s%s\n' "$C_BOLD$C_GREEN" "$webhook_secret_value" "$C_RESET"
 step "1) Edit settings: ${ENV_FILE}"
+hint "   Webhook secret is stored in ${ENV_FILE} (root:root, 0600). View it with:"
+hint "   sudo cat ${ENV_FILE}"
 info "   Active port: ${PORT}; compose directory: $(sed -n 's/^DEPLOY_APP_DIR=//p' "$ENV_FILE" | tail -n 1)"
 info "   Place compose.yaml (or docker-compose.yml) under DEPLOY_APP_DIR."
 step "2) For direct mode:"

@@ -30,6 +30,8 @@ Tüm ayarlar çalışma zamanında ortam değişkenleriyle verilir; imaja veya b
 | `DEPLOY_DEFAULT_ENV` | `prod` | İstekte `env` alanı yoksa kullanılacak Infisical ortamı. |
 | `WEBHOOK_PATH` | `/v1/update` | Webhook endpoint yolu. |
 | `DEPLOY_TIMEOUT_SECS` | `600` | Deploy için saniye cinsinden zaman aşımı. `0` olamaz. |
+| `MAX_BODY_BYTES` | `16384` | İstek gövdesi için bayt cinsinden üst sınır (`1`-`1048576`). Aşan istekler `413` ile reddedilir. |
+| `BODY_READ_TIMEOUT_SECS` | `10` | İstek gövdesinin okunması için saniye cinsinden zaman aşımı (`1`-`3600`). Aşan istekler `408` ile reddedilir. |
 | `LISTEN_ADDR` | `127.0.0.1:8000` | Doğrudan dinleme adresi. systemd socket activation kullanılıyorsa yok sayılır. |
 | `IDLE_EXIT_SECS` | `60` | Boşta kapanma süresi. `0` kapalıdır. Docker ve doğrudan systemd modunda `0` kullanılır. |
 
@@ -51,6 +53,8 @@ Bu değişkenler `compose.yaml` tarafından `.env` dosyasından okunur.
 | `DEPLOY_DEFAULT_ENV` | `prod` | Ajana aktarılır. |
 | `WEBHOOK_PATH` | `/v1/update` | Ajana aktarılır. |
 | `DEPLOY_TIMEOUT_SECS` | `600` | Ajana aktarılır. |
+| `MAX_BODY_BYTES` | `16384` | Ajana aktarılır. |
+| `BODY_READ_TIMEOUT_SECS` | `10` | Ajana aktarılır. |
 
 Compose modunda `IDLE_EXIT_SECS=0` ve `LISTEN_ADDR=0.0.0.0:${DEPLOY_PORT}` otomatik ayarlanır.
 
@@ -150,11 +154,7 @@ curl -fsSL https://raw.githubusercontent.com/theunal/infisical-deploy-webhook/ma
       DEPLOY_WEBHOOK_SECRET="uzun-ve-gizli-anahtariniz-1234" sh
 ```
 
-Kurulum veya güncelleme sonunda kullanılacak anahtar ekrana yazılır:
-
-```text
-Webhook secret: <anahtar>
-```
+Kurulum veya güncelleme sonunda anahtar ekrana yazılmaz; yalnızca dosya konumu ve okuma komutu gösterilir (`sudo cat /etc/deploy-agent/agent.env`). Anahtar `root:root` sahipliğinde ve `0600` izinli dosyada tutulur.
 
 `DEPLOY_WEBHOOK_SECRET` verilmezse ilk kurulumda rastgele üretilir ve güncellemelerde değişmez. Yalnızca açıkça yeni bir değer verirseniz güncellenir.
 
@@ -237,10 +237,10 @@ Infisical CLI sistemde yoksa `install-systemd.sh` ve uzaktan kurulum scripti `In
 
 `install-systemd.sh` şunları yapar:
 
-- `deploy-agent` sistem kullanıcısını ve grubunu oluşturur, kullanıcıyı `docker` grubuna ekler.
+- `deploy-agent` sistem kullanıcısını ve grubunu yoksa oluşturur (oluşturduğunu `/etc/deploy-agent/.created-user` ve `.created-group` dosyalarına UID/GID ile kaydeder), kullanıcıyı `docker` grubuna ekler.
 - Binary'yi `INSTALL_DIR` (varsayılan `/usr/local/bin`) altına `deploy-agent` adıyla kopyalar; unit dosyalarını `/etc/systemd/system/` altına yazar ve mevcut kurulumda bunları günceller.
 - `/etc/deploy-agent/agent.env` dosyasını ilk kurulumda rastgele bir secret ile oluşturur; mevcut dosyayı **asla ezmez** (yalnızca açıkça verilen `PORT` / `DEPLOY_APP_DIR` / `DEPLOY_WEBHOOK_SECRET` değerlerini günceller).
-- Kurulum sonunda kullanılacak webhook anahtarını `Webhook secret: <anahtar>` satırıyla ekrana yazar.
+- Webhook anahtarını ekrana yazmaz; yalnızca `/etc/deploy-agent/agent.env` konumunu ve `sudo cat /etc/deploy-agent/agent.env` komutunu gösterir.
 - `PORT` verilmişse `LISTEN_ADDR` ve socket unit'indeki `ListenStream` değerini bu portla günceller.
 - `DEPLOY_APP_DIR` verilmiş ve dizin yoksa oluşturur.
 - `systemctl daemon-reload` çalıştırır; servisi kendiliğinden başlatmaz (uzak kurulum scripti ayrıca etkinleştirip başlatır).
@@ -249,7 +249,7 @@ Ardından ayarları düzenleyin:
 
 ```bash
 sudo nano /etc/deploy-agent/agent.env
-sudo grep '^DEPLOY_WEBHOOK_SECRET=' /etc/deploy-agent/agent.env
+sudo cat /etc/deploy-agent/agent.env
 ```
 
 ### Varsayılan mod: doğrudan dinleme
@@ -300,6 +300,16 @@ Socket modunda düşük port kullanmayın; ters proxy tercih edin.
 - Infisical CLI'ın oturum/önbellek dosyaları için `HOME=/var/lib/deploy-agent` kullanılır. Private registry kimlik bilgileri kullanılacaksa Docker config dosyası `/var/lib/deploy-agent/.docker/config.json` altına konabilir.
 - Docker socket erişimi `docker` grubu üzerinden verilir; bu da host üzerinde root yetkisine eşdeğerdir.
 
+### Sorun giderme
+
+- `deploy failed: infisical run: Permission denied (os error 13)`: Servis kullanıcısı `deploy-agent`, `DEPLOY_APP_DIR` dizinine giremiyor veya okuyamıyor demektir. Kurulum scripti bunu kurulum sırasında kontrol eder ve servisi başlatmadan uyarır. Elle kontrol için:
+  ```bash
+  sudo grep '^DEPLOY_APP_DIR=' /etc/deploy-agent/agent.env
+  namei -l /opt/app   # kendi DEPLOY_APP_DIR değerinizi yazın
+  sudo -u deploy-agent sh -c 'cd /opt/app && ls -A >/dev/null'
+  ```
+  Düzeltmek için dizinin sahipliğini servis kullanıcısına verin: `sudo chown -R deploy-agent:deploy-agent /opt/app` ve ardından `sudo systemctl restart deploy-agent.service` çalıştırın. `DEPLOY_APP_DIR` `/root`, `/home` veya `/run/user` altındaysa `ProtectHome=true` nedeniyle erişilemez; projeyi `/opt/app` gibi bir yola taşıyın (veya `sudo systemctl edit deploy-agent.service` ile `[Service]` altında `ProtectHome=false` ekleyin).
+
 ### Kaldırma
 
 systemd kurulumunu tek satırla kaldırabilirsiniz:
@@ -313,7 +323,8 @@ Script şunları yapar:
 - `deploy-agent.socket` ve `deploy-agent.service` servislerini durdurur ve devre dışı bırakır.
 - Unit dosyalarını, drop-in'lerini ve sembolik bağlantıları siler, `systemctl daemon-reload` çalıştırır.
 - Binary'yi (`INSTALL_DIR` veya mevcut unit'teki `ExecStart` dizini; varsayılan `/usr/local/bin/deploy-agent`) siler.
-- `/etc/deploy-agent` ayar dizinini, `deploy-agent` servis kullanıcısını/grubunu ve `/var/lib/deploy-agent` durum dizinini siler.
+- `/etc/deploy-agent` ayar dizinini ve `/var/lib/deploy-agent` durum dizinini siler.
+- `deploy-agent` servis kullanıcı/gruplarını yalnızca kurulum scripti tarafından oluşturulduysa siler (`/etc/deploy-agent/.created-user` ve `.created-group` işaret dosyaları ve kayıtlı UID/GID kontrol edilir); önceden var olan veya kimliği değişmiş kullanıcı/gruplara dokunmaz.
 - `DEPLOY_APP_DIR` altındaki Compose projesine ve journal loglarına dokunmaz.
 
 Etkileşimli olarak kaldırma onayı sorar (`Remove deploy-agent from this system? [y/N]:`). Etkileşimsiz kullanım için `--yes` ekleyin. Ayarları ve webhook secret'ını korumak için `--keep-config` kullanın:
@@ -350,10 +361,15 @@ curl -X POST "http://127.0.0.1:8000/v1/update" \
 | Durum | Yanıt | Anlam |
 | --- | --- | --- |
 | `200` | `{"status":"updated"}` | Deploy başarılı |
-| `401` | `{"detail":"Unauthorized"}` | Bearer token geçersiz |
+| `401` | `{"detail":"Unauthorized"}` | Bearer token geçersiz (gövde okunmadan) |
+| `408` | `{"detail":"Request timeout"}` | İstek gövdesi `BODY_READ_TIMEOUT_SECS` içinde okunamadı |
 | `409` | `{"detail":"Deploy already running"}` | Başka bir deploy sürüyor |
+| `413` | `{"detail":"Payload too large"}` | İstek gövdesi `MAX_BODY_BYTES` sınırını aşıyor |
+| `400` | `{"detail":"Invalid payload"}` | İstek gövdesi okunamadı |
 | `422` | `{"detail":"Invalid payload"}` / `{"detail":"Invalid env"}` | Gövde veya ortam adı geçersiz |
 | `500` | `{"detail":"Deploy failed"}` | Giriş, Infisical veya Compose adımı başarısız |
+
+Gövde boyutu sınırı ve okuma zaman aşımı, yetki kontrolünden sonra uygulanır; yetkisiz istekler gövde tamponlayamaz. Deploy süresi ayrıca `DEPLOY_TIMEOUT_SECS` ile sınırlıdır.
 
 ## GitHub Actions ve Release Akışı
 

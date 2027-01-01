@@ -123,6 +123,29 @@ validate_webhook_secret() {
     esac
 }
 
+# Unit dosyasindaki ProtectHome=true bu dizinleri servis icin erisilemez yapar.
+is_under_protected_home() {
+    case "$1" in
+        /root | /root/* | /home | /home/* | /run/user | /run/user/*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# deploy-agent kullanicisinin dizine girip icerigini okuyabildigini dogrular.
+deploy_agent_can_use_dir() {
+    _dad_dir=$1
+    _dad_quoted=$(printf "'%s'" "$(printf '%s' "$_dad_dir" | sed "s/'/'\\\\''/g")")
+    _dad_cmd="cd -- ${_dad_quoted} && ls -A -- ${_dad_quoted} >/dev/null 2>&1"
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u deploy-agent -- sh -c "$_dad_cmd" >/dev/null 2>&1
+    elif command -v su >/dev/null 2>&1; then
+        su -s /bin/sh deploy-agent -c "$_dad_cmd" >/dev/null 2>&1
+    else
+        # Kontrol araci yoksa scripti engelleme.
+        return 0
+    fi
+}
+
 info() {
     printf '%s\n' "$*"
 }
@@ -365,12 +388,38 @@ print_summary() {
     else
         success "Installation complete."
     fi
-    secret_value=$(sed -n 's/^DEPLOY_WEBHOOK_SECRET=//p' "$ENV_FILE" | tail -n 1)
-    printf '%sWebhook secret: %s%s\n' "$C_BOLD$C_GREEN" "$secret_value" "$C_RESET"
+    step "Configuration: ${ENV_FILE} (root:root, 0600)"
+    hint "Webhook secret is stored in ${ENV_FILE}. View it with: sudo cat ${ENV_FILE}"
 }
 
 if [ "$START_SERVICE" -eq 0 ]; then
     warn "Service was not enabled or started (--no-start)."
+    print_summary
+    exit 0
+fi
+
+# Dizin erisilemezse servisi baslatma; aksi halde webhook istekleri
+# "infisical run: Permission denied (os error 13)" ile basarisiz olur.
+app_dir=$(sed -n 's/^[[:space:]]*DEPLOY_APP_DIR=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'")
+can_start=1
+if [ -n "$app_dir" ]; then
+    if is_under_protected_home "$app_dir"; then
+        can_start=0
+        warn "Warning: DEPLOY_APP_DIR (${app_dir}) is under /root, /home or /run/user; ProtectHome=true blocks it for the service."
+        hint "Move the project outside those directories (for example /opt/app), update ${ENV_FILE},"
+        hint "or relax the unit with: sudo systemctl edit deploy-agent.service  ([Service] ProtectHome=false)"
+    elif [ ! -d "$app_dir" ]; then
+        can_start=0
+        warn "Warning: DEPLOY_APP_DIR (${app_dir}) was not found; service was not enabled or started."
+        hint "Edit ${ENV_FILE} and start it with: sudo systemctl enable --now deploy-agent.service"
+    elif ! deploy_agent_can_use_dir "$app_dir"; then
+        can_start=0
+        warn "Warning: the deploy-agent user cannot enter or read DEPLOY_APP_DIR (${app_dir}); service was not enabled or started."
+        hint "Fix ownership: sudo chown -R deploy-agent:deploy-agent ${app_dir}"
+        hint "Then start it with: sudo systemctl enable --now deploy-agent.service"
+    fi
+fi
+if [ "$can_start" -eq 0 ]; then
     print_summary
     exit 0
 fi
@@ -384,13 +433,6 @@ if systemctl is-enabled --quiet deploy-agent.socket >/dev/null 2>&1; then
         info "The new binary will be used on the next socket-activated connection."
     fi
 else
-    app_dir=$(sed -n 's/^[[:space:]]*DEPLOY_APP_DIR=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'")
-    if [ -n "$app_dir" ] && [ ! -d "$app_dir" ]; then
-        warn "Warning: DEPLOY_APP_DIR (${app_dir}) was not found; service was not enabled or started."
-        hint "Edit ${ENV_FILE} and start it with: sudo systemctl enable --now deploy-agent.service"
-        exit 0
-    fi
-
     if systemctl enable --quiet deploy-agent.service && systemctl restart deploy-agent.service; then
         sleep 1
         if systemctl is-active --quiet deploy-agent.service; then

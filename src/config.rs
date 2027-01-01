@@ -8,6 +8,10 @@ pub const DEFAULT_WEBHOOK_PATH: &str = "/v1/update";
 pub const DEFAULT_DEPLOY_TIMEOUT_SECS: u64 = 600;
 pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:8000";
 pub const DEFAULT_IDLE_EXIT_SECS: u64 = 60;
+pub const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024;
+pub const MAX_MAX_BODY_BYTES: usize = 1024 * 1024;
+pub const DEFAULT_BODY_READ_TIMEOUT_SECS: u64 = 10;
+pub const MAX_BODY_READ_TIMEOUT_SECS: u64 = 3600;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError(String);
@@ -36,6 +40,8 @@ pub struct Config {
     pub deploy_timeout: Duration,
     pub listen_addr: String,
     pub idle_exit: Duration,
+    pub max_body_bytes: usize,
+    pub body_read_timeout: Duration,
 }
 
 impl Config {
@@ -104,6 +110,28 @@ impl Config {
             DEFAULT_IDLE_EXIT_SECS,
         )?;
 
+        let max_body_bytes = parse_u64(
+            lookup("MAX_BODY_BYTES")?,
+            "MAX_BODY_BYTES",
+            DEFAULT_MAX_BODY_BYTES as u64,
+        )?;
+        if max_body_bytes == 0 || max_body_bytes > MAX_MAX_BODY_BYTES as u64 {
+            return Err(ConfigError::new(format!(
+                "MAX_BODY_BYTES 1 ile {MAX_MAX_BODY_BYTES} arasinda olmali"
+            )));
+        }
+
+        let body_read_timeout_secs = parse_u64(
+            lookup("BODY_READ_TIMEOUT_SECS")?,
+            "BODY_READ_TIMEOUT_SECS",
+            DEFAULT_BODY_READ_TIMEOUT_SECS,
+        )?;
+        if body_read_timeout_secs == 0 || body_read_timeout_secs > MAX_BODY_READ_TIMEOUT_SECS {
+            return Err(ConfigError::new(format!(
+                "BODY_READ_TIMEOUT_SECS 1 ile {MAX_BODY_READ_TIMEOUT_SECS} arasinda olmali"
+            )));
+        }
+
         Ok(Self {
             webhook_secret,
             app_dir,
@@ -113,6 +141,8 @@ impl Config {
             deploy_timeout: Duration::from_secs(deploy_timeout_secs),
             listen_addr,
             idle_exit: Duration::from_secs(idle_exit_secs),
+            max_body_bytes: max_body_bytes as usize,
+            body_read_timeout: Duration::from_secs(body_read_timeout_secs),
         })
     }
 }
@@ -239,6 +269,8 @@ mod tests {
         assert_eq!(config.deploy_timeout, Duration::from_secs(600));
         assert_eq!(config.listen_addr, "127.0.0.1:8000");
         assert_eq!(config.idle_exit, Duration::from_secs(60));
+        assert_eq!(config.max_body_bytes, 16 * 1024);
+        assert_eq!(config.body_read_timeout, Duration::from_secs(10));
     }
 
     #[test]
@@ -251,6 +283,8 @@ mod tests {
         values.insert("DEPLOY_TIMEOUT_SECS".to_owned(), "30".to_owned());
         values.insert("LISTEN_ADDR".to_owned(), "0.0.0.0:9000".to_owned());
         values.insert("IDLE_EXIT_SECS".to_owned(), "0".to_owned());
+        values.insert("MAX_BODY_BYTES".to_owned(), "4096".to_owned());
+        values.insert("BODY_READ_TIMEOUT_SECS".to_owned(), "5".to_owned());
 
         let config = parse(&values).expect("valid config");
 
@@ -260,6 +294,8 @@ mod tests {
         assert_eq!(config.deploy_timeout, Duration::from_secs(30));
         assert_eq!(config.listen_addr, "0.0.0.0:9000");
         assert_eq!(config.idle_exit, Duration::ZERO);
+        assert_eq!(config.max_body_bytes, 4096);
+        assert_eq!(config.body_read_timeout, Duration::from_secs(5));
     }
 
     #[test]
@@ -320,6 +356,30 @@ mod tests {
 
         let mut values = base_env();
         values.insert("LISTEN_ADDR".to_owned(), "  ".to_owned());
+        assert!(parse(&values).is_err());
+
+        let mut values = base_env();
+        values.insert("MAX_BODY_BYTES".to_owned(), "0".to_owned());
+        assert!(parse(&values).is_err());
+
+        let mut values = base_env();
+        values.insert("MAX_BODY_BYTES".to_owned(), "1048577".to_owned());
+        assert!(parse(&values).is_err());
+
+        let mut values = base_env();
+        values.insert("MAX_BODY_BYTES".to_owned(), "abc".to_owned());
+        assert!(parse(&values).is_err());
+
+        let mut values = base_env();
+        values.insert("BODY_READ_TIMEOUT_SECS".to_owned(), "0".to_owned());
+        assert!(parse(&values).is_err());
+
+        let mut values = base_env();
+        values.insert("BODY_READ_TIMEOUT_SECS".to_owned(), "3601".to_owned());
+        assert!(parse(&values).is_err());
+
+        let mut values = base_env();
+        values.insert("BODY_READ_TIMEOUT_SECS".to_owned(), "abc".to_owned());
         assert!(parse(&values).is_err());
     }
 

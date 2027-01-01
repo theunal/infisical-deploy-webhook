@@ -25,6 +25,8 @@ SYSTEMD_DIR="/etc/systemd/system"
 SERVICE_FILE="$SYSTEMD_DIR/deploy-agent.service"
 SOCKET_FILE="$SYSTEMD_DIR/deploy-agent.socket"
 ENV_DIR="/etc/deploy-agent"
+USER_MARKER="$ENV_DIR/.created-user"
+GROUP_MARKER="$ENV_DIR/.created-group"
 STATE_DIR="/var/lib/deploy-agent"
 SERVICE_USER="deploy-agent"
 ASSUME_YES=0
@@ -90,6 +92,22 @@ validate_abs_path() {
         *'
 '*) die "$name must not contain newlines" ;;
     esac
+}
+
+# Install script'in biraktigi isaret dosyasi yalnizca olusturulan kimlik
+# hala ayniysa silme yetkisi verir.
+installer_created_user() {
+    [ -f "$USER_MARKER" ] || return 1
+    _recorded_uid=$(sed -n '1s/[^0-9]//g;1p' "$USER_MARKER")
+    _current_uid=$(id -u "$SERVICE_USER" 2>/dev/null) || return 1
+    [ -n "$_recorded_uid" ] && [ "$_recorded_uid" = "$_current_uid" ]
+}
+
+installer_created_group() {
+    [ -f "$GROUP_MARKER" ] || return 1
+    _recorded_gid=$(sed -n '1s/[^0-9]//g;1p' "$GROUP_MARKER")
+    _current_gid=$(getent group "$SERVICE_USER" 2>/dev/null | sed -n 's/^[^:]*:[^:]*:\([^:]*\):.*/\1/p')
+    [ -n "$_recorded_gid" ] && [ "$_recorded_gid" = "$_current_gid" ]
 }
 
 while [ "$#" -gt 0 ]; do
@@ -164,7 +182,16 @@ if [ "$KEEP_CONFIG" -eq 1 ]; then
 else
     info "  - configuration: ${ENV_DIR}"
 fi
-info "  - service user/group: ${SERVICE_USER}"
+if installer_created_user; then
+    info "  - service user: ${SERVICE_USER} (created by install script)"
+else
+    info "  - service user: ${SERVICE_USER} (kept; not created by install script)"
+fi
+if installer_created_group; then
+    info "  - service group: ${SERVICE_USER} (created by install script)"
+else
+    info "  - service group: ${SERVICE_USER} (kept; not created by install script)"
+fi
 info "  - state directory: ${STATE_DIR}"
 hint "The Compose project directory (DEPLOY_APP_DIR) and journal logs will be kept."
 
@@ -211,25 +238,40 @@ if [ "$INSTALL_DIR" != "/usr/local/bin" ] && [ "$INSTALL_DIR" != "/usr/bin" ] &&
     rmdir "$INSTALL_DIR" 2>/dev/null || true
 fi
 
+if installer_created_user; then
+    step "Removing service user created by install script: ${SERVICE_USER}"
+    if command -v userdel >/dev/null 2>&1 && userdel "$SERVICE_USER" >/dev/null 2>&1; then
+        rm -f "$USER_MARKER"
+    else
+        warn "Could not remove service user ${SERVICE_USER}; marker kept at ${USER_MARKER}."
+    fi
+else
+    if id -u "$SERVICE_USER" >/dev/null 2>&1; then
+        warn "Keeping existing user ${SERVICE_USER} (not created by install script or UID changed)."
+    fi
+    rm -f "$USER_MARKER"
+fi
+if installer_created_group; then
+    step "Removing service group created by install script: ${SERVICE_USER}"
+    if command -v groupdel >/dev/null 2>&1 && groupdel "$SERVICE_USER" >/dev/null 2>&1; then
+        rm -f "$GROUP_MARKER"
+    else
+        warn "Could not remove service group ${SERVICE_USER}; marker kept at ${GROUP_MARKER}."
+    fi
+else
+    if getent group "$SERVICE_USER" >/dev/null 2>&1; then
+        warn "Keeping existing group ${SERVICE_USER} (not created by install script or GID changed)."
+    fi
+    rm -f "$GROUP_MARKER"
+fi
+rm -rf "$STATE_DIR"
+
 if [ "$KEEP_CONFIG" -eq 1 ]; then
     warn "Keeping configuration: ${ENV_DIR}"
 else
     step "Removing configuration: ${ENV_DIR}"
     rm -rf "$ENV_DIR"
 fi
-
-if id -u "$SERVICE_USER" >/dev/null 2>&1; then
-    step "Removing service user: ${SERVICE_USER}"
-    if command -v userdel >/dev/null 2>&1; then
-        userdel "$SERVICE_USER" >/dev/null 2>&1 || true
-    fi
-fi
-if getent group "$SERVICE_USER" >/dev/null 2>&1; then
-    if command -v groupdel >/dev/null 2>&1; then
-        groupdel "$SERVICE_USER" >/dev/null 2>&1 || true
-    fi
-fi
-rm -rf "$STATE_DIR"
 
 success "Removal complete."
 if [ "$KEEP_CONFIG" -eq 1 ]; then

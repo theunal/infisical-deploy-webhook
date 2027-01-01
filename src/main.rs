@@ -3,8 +3,9 @@ mod config;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
-    extract::State,
-    http::{header, HeaderMap, StatusCode},
+    body::{Body, Bytes},
+    extract::{Request, State},
+    http::{header, StatusCode},
     routing::post,
     Json, Router,
 };
@@ -26,6 +27,8 @@ struct AppState {
     infisical_path: String,
     default_env: String,
     deploy_timeout: Duration,
+    max_body_bytes: usize,
+    body_read_timeout: Duration,
     // Ayni anda tek deploy; bosta kapanma da buna bakar.
     deploy_lock: Arc<Mutex<()>>,
     last_activity: Mutex<Instant>,
@@ -39,6 +42,8 @@ impl AppState {
             infisical_path: config.infisical_path.clone(),
             default_env: config.default_env.clone(),
             deploy_timeout: config.deploy_timeout,
+            max_body_bytes: config.max_body_bytes,
+            body_read_timeout: config.body_read_timeout,
             deploy_lock: Arc::new(Mutex::new(())),
             last_activity: Mutex::new(Instant::now()),
         }
@@ -58,21 +63,82 @@ fn reply(code: StatusCode, key: &str, msg: &str) -> Reply {
     (code, Json(json!({ key: msg })))
 }
 
-async fn trigger_update(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Reply {
+#[derive(Debug, PartialEq, Eq)]
+enum BodyReadError {
+    TooLarge,
+    Timeout,
+    Invalid,
+}
+
+fn is_length_limit_error(err: &axum::Error) -> bool {
+    let mut source = std::error::Error::source(err);
+    while let Some(current) = source {
+        if current.to_string() == "length limit exceeded" {
+            return true;
+        }
+        source = current.source();
+    }
+    false
+}
+
+async fn read_limited_body(
+    body: Body,
+    limit: usize,
+    read_timeout: Duration,
+) -> Result<Bytes, BodyReadError> {
+    match timeout(read_timeout, axum::body::to_bytes(body, limit)).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(err)) => {
+            if is_length_limit_error(&err) {
+                Err(BodyReadError::TooLarge)
+            } else {
+                Err(BodyReadError::Invalid)
+            }
+        }
+        Err(_) => Err(BodyReadError::Timeout),
+    }
+}
+
+async fn trigger_update(State(state): State<Arc<AppState>>, request: Request) -> Reply {
     *state.last_activity.lock().await = Instant::now();
 
-    // Once yetki kontrolu, sonra govdeyi ayristirma.
-    let auth = headers
+    let (parts, body) = request.into_parts();
+
+    // Once yetki kontrolu, sonra govde okuma: yetkisiz istekler govde
+    // tamponlayamaz.
+    let auth = parts
+        .headers
         .get(header::AUTHORIZATION)
         .map(|v| v.as_bytes())
         .unwrap_or_default();
     if !bool::from(auth.ct_eq(state.expected_auth.as_bytes())) {
         return reply(StatusCode::UNAUTHORIZED, "detail", "Unauthorized");
     }
+
+    // Limit ustu Content-Length bildiren istekleri govdeyi okumadan reddet.
+    if let Some(len) = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        if len > state.max_body_bytes as u64 {
+            return reply(StatusCode::PAYLOAD_TOO_LARGE, "detail", "Payload too large");
+        }
+    }
+
+    let body = match read_limited_body(body, state.max_body_bytes, state.body_read_timeout).await {
+        Ok(body) => body,
+        Err(BodyReadError::TooLarge) => {
+            return reply(StatusCode::PAYLOAD_TOO_LARGE, "detail", "Payload too large");
+        }
+        Err(BodyReadError::Timeout) => {
+            return reply(StatusCode::REQUEST_TIMEOUT, "detail", "Request timeout");
+        }
+        Err(BodyReadError::Invalid) => {
+            return reply(StatusCode::BAD_REQUEST, "detail", "Invalid payload");
+        }
+    };
 
     let Ok(payload) = serde_json::from_slice::<DeployPayload>(&body) else {
         return reply(
@@ -245,4 +311,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_graceful_shutdown(shutdown_signal(state, config.idle_exit))
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body::Frame;
+    use std::{
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    struct PendingBody;
+
+    impl http_body::Body for PendingBody {
+        type Data = Bytes;
+        type Error = std::io::Error;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn body_within_limit_is_read() {
+        let body = Body::from("hello");
+        let result = read_limited_body(body, 5, Duration::from_secs(1)).await;
+        assert_eq!(result.unwrap(), Bytes::from_static(b"hello"));
+    }
+
+    #[tokio::test]
+    async fn oversized_body_is_rejected() {
+        let body = Body::from(vec![b'a'; 11]);
+        let result = read_limited_body(body, 10, Duration::from_secs(1)).await;
+        assert!(matches!(result, Err(BodyReadError::TooLarge)));
+    }
+
+    #[tokio::test]
+    async fn slow_body_times_out() {
+        let body = Body::new(PendingBody);
+        let result = read_limited_body(body, 10, Duration::from_millis(20)).await;
+        assert!(matches!(result, Err(BodyReadError::Timeout)));
+    }
 }
